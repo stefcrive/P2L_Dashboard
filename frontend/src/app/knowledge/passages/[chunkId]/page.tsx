@@ -1,4 +1,4 @@
-import { ChevronRight, ExternalLink, FileText } from 'lucide-react';
+import { ExternalLink, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
@@ -23,23 +23,11 @@ export default async function KnowledgePassagePage({
 
   return (
     <div className="space-y-workspace">
-      <nav
-        aria-label="Breadcrumb"
-        className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground"
-      >
-        <Link href="/knowledge" className="hover:text-foreground">
-          Knowledge engine
-        </Link>
-        <ChevronRight className="h-3 w-3" aria-hidden="true" />
-        <span className="max-w-72 truncate">{passage.sourceName}</span>
-        <ChevronRight className="h-3 w-3" aria-hidden="true" />
-        <span className="text-foreground">KB:{passage.chunkId}</span>
-      </nav>
-
       <PageHeader
-        eyebrow={`Knowledge passage · KB:${passage.chunkId}`}
         title={passage.subject || passage.sourceName}
         actions={
+          <>
+          <Button asChild size="sm" variant="outline"><Link href="/knowledge">Back to Knowledge</Link></Button>
           <Button asChild size="sm" variant="outline">
             <a
               href={`/api/knowledge/sources/${passage.sourceId}/content`}
@@ -50,11 +38,12 @@ export default async function KnowledgePassagePage({
               <ExternalLink className="ml-2 h-3.5 w-3.5" />
             </a>
           </Button>
+          </>
         }
       />
 
       <SectionPanel
-        title="Indexed passage"
+        title={`Indexed passage · KB:${passage.chunkId}`}
         description={`${passage.sourceName} · lines ${passage.startLine}–${passage.endLine}`}
         actions={
           <div className="flex flex-wrap gap-1.5">

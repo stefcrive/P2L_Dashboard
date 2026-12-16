@@ -32,11 +32,10 @@ import {
 import {
   EmptyState,
   PageHeader,
-  StatusPill,
-  Toolbar,
 } from '@/components/dashboard/primitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { InlineHelp } from '@/components/dashboard/inline-help';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import {
@@ -823,43 +822,80 @@ export function ClientManagerDashboard({
     }
   }
 
-  return (
-    <div className="space-y-3">
-      <nav
-        aria-label="Breadcrumb"
-        className="flex items-center gap-1.5 text-xs text-muted-foreground"
-      >
-        <Link
-          href="/"
-          className="rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+  function clientActions(client: ClientWithDocuments) {
+    return (
+      <>
+        <InlineHelp label={`Details for ${client.name}`}>
+          <strong>{client.name}</strong>
+          <div>{getClientYearRange(client)} · {client.administrative_documents_count} documents · {client.result_files_count} results</div>
+          <div>Credit {formatCurrency(client.current_credit_balance)}</div>
+        </InlineHelp>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="h-8 w-8 shrink-0"
+          onClick={() => openClientRecord(client)}
+          aria-label={`Edit ${client.name}`}
+          title={`Edit ${client.name}`}
         >
-          Overview
-        </Link>
-        <span aria-hidden="true">/</span>
-        <span aria-current="page" className="font-medium text-foreground">
-          Clients
-        </span>
-      </nav>
+          <Pencil className="h-3.5 w-3.5" />
+        </Button>
+      </>
+    );
+  }
 
-      <PageHeader
-        eyebrow="Client work"
-        title="Clients"
-        actions={
-          <StatusPill
-            tone={
-              data?.source === 'local' || data?.source === 'supabase' || data?.source === 'neon'
-                ? 'success'
-                : 'warning'
+  return (
+    <div className="space-y-workspace">
+      <PageHeader title="Clients" actions={
+        <Button onClick={() => openClientRecord()}><Plus className="mr-1.5 h-4 w-4" />Add client</Button>
+      }>
+        <div className="order-last grid min-w-0 flex-1 basis-full grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,1fr)_100px_160px] md:order-none md:max-w-2xl md:basis-80">
+                    <div className="relative col-span-2 sm:col-span-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={filters.search}
+              onChange={(event) =>
+                setFilters((prev) => ({ ...prev, search: event.target.value }))
+              }
+              aria-label="Search clients or files" placeholder="Search clients or files"
+              className="pl-9"
+            />
+          </div>
+          <select
+            aria-label="Filter by year" value={filters.year}
+            onChange={(event) =>
+              setFilters((prev) => ({ ...prev, year: event.target.value }))
             }
+            className="h-control rounded-md border border-input bg-card px-2 text-xs"
           >
-            {data?.source === 'neon' ? 'Connected' : data?.source === 'local'
-              ? 'Embedded PostgreSQL'
-              : data?.source === 'supabase'
-                ? 'Supabase'
-                : 'Filesystem preview'}
-          </StatusPill>
-        }
-      />
+            <option value="all">All years</option>
+            {(data?.availableYears ?? []).map((year) => (
+              <option key={year} value={year}>
+                {year}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by category" value={filters.category}
+            onChange={(event) =>
+              setFilters((prev) => ({
+                ...prev,
+                category: event.target.value as FiltersState['category'],
+              }))
+            }
+            className="h-control rounded-md border border-input bg-card px-2 text-xs"
+          >
+            <option value="all">All categories</option>
+            {(data?.availableCategories ?? []).map((category) => (
+              <option key={category} value={category}>
+                {categoryLabel[category]}
+              </option>
+            ))}
+          </select>
+
+        </div>
+        {data && !['local','supabase','neon'].includes(data.source) && <span className="text-xs text-warning">Filesystem preview</span>}
+      </PageHeader>
 
       {data?.warnings?.length ? (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900 dark:bg-amber-950">
@@ -879,53 +915,6 @@ export function ClientManagerDashboard({
         </p>
       ) : null}
 
-      <Toolbar>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={filters.search}
-              onChange={(event) =>
-                setFilters((prev) => ({ ...prev, search: event.target.value }))
-              }
-              placeholder="Search clients or files"
-              className="pl-9"
-            />
-          </div>
-          <select
-            value={filters.year}
-            onChange={(event) =>
-              setFilters((prev) => ({ ...prev, year: event.target.value }))
-            }
-            className="h-control rounded-md border border-input bg-background px-3 text-sm"
-          >
-            <option value="all">All years</option>
-            {(data?.availableYears ?? []).map((year) => (
-              <option key={year} value={year}>
-                {year}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.category}
-            onChange={(event) =>
-              setFilters((prev) => ({
-                ...prev,
-                category: event.target.value as FiltersState['category'],
-              }))
-            }
-            className="h-control rounded-md border border-input bg-background px-3 text-sm"
-          >
-            <option value="all">All categories</option>
-            {(data?.availableCategories ?? []).map((category) => (
-              <option key={category} value={category}>
-                {categoryLabel[category]}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Toolbar>
-
       {clientManagerQuery.isError ? (
         <Card>
           <CardContent className="p-6 text-sm text-destructive">
@@ -934,20 +923,10 @@ export function ClientManagerDashboard({
         </Card>
       ) : null}
 
-      <section className="grid grid-cols-1 items-start gap-workspace lg:grid-cols-[minmax(300px,0.65fr)_minmax(0,2fr)]">
-        <Card>
-          <CardHeader className="gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div className="flex items-center justify-between gap-2">
-              <CardTitle>Clients</CardTitle>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => openClientRecord()}
-              >
-                <Plus className="mr-1.5 h-3.5 w-3.5" />
-                Add client
-              </Button>
-            </div>
+      <section className="grid items-start gap-workspace lg:grid-cols-[minmax(270px,25%)_minmax(0,1fr)]">
+        <Card className="overflow-hidden">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-1 px-2">
+            <span className="text-xs font-medium">{clients.length} clients</span>
             <div
               className="flex items-center gap-1 rounded-md border bg-muted/30 p-0.5"
               aria-label="Sort clients"
@@ -973,60 +952,40 @@ export function ClientManagerDashboard({
                 title="Order clients by latest modified"
               >
                 <Clock3 className="mr-1 h-3.5 w-3.5" />
-                Latest modified
+                Recent
               </Button>
             </div>
           </CardHeader>
-          <CardContent className="max-h-[calc(100dvh-260px)] space-y-1 overflow-y-auto">
+          <CardContent className="max-h-56 divide-y overflow-y-auto p-0 lg:max-h-[max(240px,calc(100dvh-115px))]">
             {clientManagerQuery.isPending ? (
               <EmptyState title="Loading clients" description="Retrieving client records and documents." />
             ) : !clients.length ? (
               <EmptyState title="No matching clients" description="Change the search or filters, or add a client." />
             ) : null}
+            {selectedClient && (
+              <div className="flex items-center gap-1 p-1.5 lg:hidden">
+                <select className="h-control min-w-0 flex-1 rounded-md border bg-card px-2 text-xs font-medium" aria-label="Current client"
+                  value={selectedClient.id} onChange={event => setSelectedClientId(event.target.value)}>
+                  {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
+                </select>
+                {clientActions(selectedClient)}
+              </div>
+            )}
             {clients.map((client) => (
               <div
                 key={client.id}
                 className={cn(
-                  'flex items-center gap-1 rounded-lg border p-1 transition-colors',
-                  selectedClientId === client.id
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border hover:bg-muted/40'
+                  'hidden items-center gap-0.5 border-l-2 pr-1 text-xs lg:flex',
+                  selectedClientId === client.id ? 'border-l-primary bg-accent text-primary' : 'border-l-transparent hover:bg-muted/40'
                 )}
               >
-                <button
-                  type="button"
-                  onClick={() => setSelectedClientId(client.id)}
-                  className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <p className="min-w-0 flex-1 truncate text-sm font-medium leading-5" title={client.name}>
-                      {client.name}
-                    </p>
-                    {client.current_credit_balance !== null &&
-                    client.current_credit_balance > 0 ? (
-                      <Badge className="h-5 shrink-0 border-emerald-300 bg-emerald-50 px-1.5 text-[9px] text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                        Credit
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <p
-                    className="mt-0.5 truncate font-mono text-[11px] leading-4 text-muted-foreground tabular-nums"
-                    title={`Years ${getClientYearRange(client)} · ${client.administrative_documents_count} documents · ${client.result_files_count} results · ${formatCurrency(client.current_credit_balance)} credit`}
-                  >
-                    {getClientYearRange(client)} · Docs {client.administrative_documents_count} · Results{' '}
-                    {client.result_files_count} · Credit {formatCurrency(client.current_credit_balance)}
-                  </p>
+                <button type="button" onClick={() => setSelectedClientId(client.id)}
+                  aria-pressed={selectedClientId === client.id}
+                  className="flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2 text-left font-medium focus-visible:outline-offset-[-2px]">
+                  <span className="truncate" title={client.name}>{client.name}</span>
+                  {Number(client.current_credit_balance) > 0 && <span className="ml-auto text-[11px] text-success">Credit</span>}
                 </button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8 shrink-0"
-                  onClick={() => openClientRecord(client)}
-                  aria-label={`Edit ${client.name}`}
-                  title={`Edit ${client.name}`}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Button>
+                {clientActions(client)}
               </div>
             ))}
           </CardContent>
@@ -1034,31 +993,14 @@ export function ClientManagerDashboard({
 
         <div className="min-w-0 space-y-workspace">
           <Card>
-            <CardHeader>
-              <CardTitle>
-                Credit Ledger {selectedClient ? `- ${selectedClient.name}` : ''}
-              </CardTitle>
+            <CardHeader className="flex-row flex-wrap items-center gap-2">
+              <CardTitle className="max-w-full truncate" title={selectedClient?.name}>Credit ledger{selectedClient ? ` · ${selectedClient.name}` : ''}</CardTitle>
+              <span className="ml-auto text-xs text-muted-foreground">Balance <strong className="text-foreground">{formatCurrency(selectedClient?.current_credit_balance ?? null)}</strong></span>
+              <Button size="sm" onClick={openCreditEventDialog} disabled={!selectedClient}>
+                <Plus className="mr-1.5 h-3.5 w-3.5" />Add event
+              </Button>
             </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">
-                  Current balance:{' '}
-                  <span className="font-medium text-foreground">
-                    {formatCurrency(
-                      selectedClient?.current_credit_balance ?? null
-                    )}
-                  </span>
-                </p>
-                <Button
-                  size="sm"
-                  onClick={openCreditEventDialog}
-                  disabled={!selectedClient}
-                >
-                  <Plus className="mr-1.5 h-3.5 w-3.5" />
-                  Add event
-                </Button>
-              </div>
-
+            <CardContent className="p-0">
               {editingEventId && editDraft ? (
                 <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                   <div className="mb-3 flex items-start justify-between gap-3">
@@ -1105,9 +1047,8 @@ export function ClientManagerDashboard({
                 </div>
               ) : null}
 
-              <Table
-                containerClassName="max-h-[320px] border"
-                className="min-w-[1060px]"
+              {!creditEvents.length ? <div className="px-panel py-2.5 text-center text-xs text-muted-foreground">No credit events.</div> : <Table
+                containerClassName="max-h-[270px]"
               >
                   <TableHeader>
                     <TableRow>
@@ -1124,16 +1065,6 @@ export function ClientManagerDashboard({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {creditEvents.length === 0 ? (
-                      <TableRow>
-                        <TableCell
-                          colSpan={10}
-                          className="text-center text-muted-foreground"
-                        >
-                          No credit events.
-                        </TableCell>
-                      </TableRow>
-                    ) : null}
                     {creditEvents.map((event) => (
                       <TableRow key={event.id}>
                         <TableCell>{formatDate(event.event_date)}</TableCell>
@@ -1217,22 +1148,14 @@ export function ClientManagerDashboard({
                       </TableRow>
                     ))}
                   </TableBody>
-              </Table>
+              </Table>}
             </CardContent>
           </Card>
 
           <Card>
-            <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle>
-                  Documents {selectedClient ? `— ${selectedClient.name}` : ''}
-                </CardTitle>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Result workbooks are kept apart from invoices, fiscal notes,
-                  quotations, and other administrative records.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-1.5">
+              <CardTitle>Documents</CardTitle>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <div
                   className="flex rounded-md border bg-muted/30 p-0.5"
                   role="group"
@@ -1288,10 +1211,10 @@ export function ClientManagerDashboard({
             <CardContent className="p-0">
               <div
                 className={cn(
-                  'grid gap-2 border-b bg-slate-50/70 p-3 dark:bg-slate-900/40',
+                  'grid gap-1.5 border-b bg-muted/30 p-2',
                   documentGroup === 'results'
-                    ? 'sm:grid-cols-[minmax(0,1fr)_100px_auto]'
-                    : 'sm:grid-cols-[minmax(0,1fr)_130px_100px_auto]'
+                    ? 'sm:grid-cols-[minmax(0,1fr)_85px_auto]'
+                    : 'sm:grid-cols-[minmax(0,1fr)_130px_85px_auto]'
                 )}
               >
                 <Input
@@ -1366,18 +1289,13 @@ export function ClientManagerDashboard({
                     {documentsToDisplay.map((document) => (
                       <TableRow key={document.id}>
                         <TableCell>
-                          <a
-                            href={`/api/client-manager/documents/${document.id}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                          >
-                            {document.file_name}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                          <p className="text-xs text-muted-foreground">
-                            {document.relative_path}
-                          </p>
+                          <div className="flex items-center gap-1">
+                            <a href={`/api/client-manager/documents/${document.id}`} target="_blank" rel="noreferrer"
+                              className="max-w-40 truncate font-medium text-primary hover:underline xl:max-w-60" title={document.file_name}>
+                              {document.file_name}
+                            </a>
+                            <InlineHelp label={`File path for ${document.file_name}`}>{document.relative_path}</InlineHelp>
+                          </div>
                         </TableCell>
                         <TableCell>
                           <Badge variant="secondary">
@@ -1397,10 +1315,10 @@ export function ClientManagerDashboard({
                                 href={`/api/client-manager/documents/${document.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                aria-label={`Open ${document.file_name}`}
+                                title="Open" aria-label={`Open ${document.file_name}`}
                               >
-                                <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-                                Open
+                                <ExternalLink className="xl:mr-1.5 h-3.5 w-3.5" />
+                                <span className="hidden xl:inline">Open</span>
                               </a>
                             </Button>
                             {document.category === 'analysis' ? (
@@ -1410,22 +1328,22 @@ export function ClientManagerDashboard({
                                   variant="outline"
                                   onClick={() => openResultEmail(document.id)}
                                   disabled={emailPresetDocumentId === document.id}
-                                  aria-label={`Prepare email for ${document.file_name}`}
+                                  title="Prepare email" aria-label={`Prepare email for ${document.file_name}`}
                                 >
                                   {emailPresetDocumentId === document.id ? (
-                                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                                    <Loader2 className="xl:mr-1.5 h-3.5 w-3.5 animate-spin" />
                                   ) : (
-                                    <Mail className="mr-1.5 h-3.5 w-3.5" />
+                                    <Mail className="xl:mr-1.5 h-3.5 w-3.5" />
                                   )}
-                                  Email
+                                  <span className="hidden xl:inline">Email</span>
                                 </Button>
                                 <Button size="sm" variant="outline" asChild>
                                   <a
                                     href={`/results?sourceDocumentId=${encodeURIComponent(document.id)}`}
-                                    aria-label={`Visualize ${document.file_name} in Results`}
+                                    title="Visualize in Results" aria-label={`Visualize ${document.file_name} in Results`}
                                   >
-                                    <BarChart3 className="mr-1.5 h-3.5 w-3.5" />
-                                    Visualize
+                                    <BarChart3 className="xl:mr-1.5 h-3.5 w-3.5" />
+                                    <span className="hidden xl:inline">Visualize</span>
                                   </a>
                                 </Button>
                               </>
@@ -1552,7 +1470,7 @@ export function ClientManagerDashboard({
               </Button>
               <Button type="button" asChild>
                 <a href={resultEmailMailto(emailDraft)}>
-                  <Mail className="mr-1.5 h-3.5 w-3.5" />
+                  <Mail className="xl:mr-1.5 h-3.5 w-3.5" />
                   Open email app
                 </a>
               </Button>

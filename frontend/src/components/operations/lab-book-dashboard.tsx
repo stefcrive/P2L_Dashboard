@@ -1,6 +1,7 @@
 'use client';
 
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -13,10 +14,10 @@ import {
   Database,
   FileCheck2,
   FileText,
+  Filter,
   FlaskConical,
   Gauge,
   GraduationCap,
-  HardDrive,
   Monitor,
   Pencil,
   Plus,
@@ -31,7 +32,37 @@ import {
   Zap,
 } from 'lucide-react';
 
-import { EmptyState, StatusPill } from '@/components/dashboard/primitives';
+import {
+  academicEntryTypes,
+  useLabEntries,
+  type EntryStatus,
+  type EntryType,
+  type DatePrecision,
+  type LabEntry,
+} from '@/lib/lab-book/entries';
+import { InlineHelp } from '@/components/dashboard/inline-help';
+import {
+  formatRecordDate,
+  isDue,
+  recordPeriod,
+  recordYear,
+  useLabClock,
+  type LabPeriod,
+} from '@/lib/lab-book/chronology';
+import {
+  EmptyState,
+  PageHeader,
+  ViewSwitcher,
+  StatusPill,
+} from '@/components/dashboard/primitives';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { labBookEntryColorClass } from '@/lib/lab-book/entry-colors';
@@ -46,27 +77,6 @@ import {
 import { cn } from '@/lib/utils';
 
 type Provider = { id: string; name: string };
-type EntryType =
-  | 'publication'
-  | 'masters_delivery'
-  | 'phd_delivery'
-  | 'results_delivery'
-  | 'maintenance'
-  | 'calibration'
-  | 'incident'
-  | 'quality_control'
-  | 'software'
-  | 'infrastructure'
-  | 'sample_analysis'
-  | 'general';
-type DatePrecision = 'day' | 'month' | 'year' | 'cutoff' | 'estimated';
-type EntryStatus =
-  | 'scheduled'
-  | 'in_progress'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
 type Asset = {
   id: string;
   asset_code: string;
@@ -103,30 +113,6 @@ type EquipmentComponentDraft = {
   lastMaintenanceAt: string;
   nextMaintenanceAt: string;
   notes: string;
-};
-
-type LabEntry = {
-  id: string;
-  source_key: string | null;
-  entry_type: EntryType;
-  title: string;
-  occurred_at: string;
-  date_precision: DatePrecision;
-  reported_at: string | null;
-  asset_id: string | null;
-  provider_id: string | null;
-  status: EntryStatus;
-  performed_by: string | null;
-  description: string | null;
-  source_reference: string | null;
-  subject: string | null;
-  institution: string | null;
-  project_reference: string | null;
-  material: string | null;
-  quantity: number | null;
-  next_due_at: string | null;
-  asset: Pick<Asset, 'id' | 'asset_code' | 'name'> | null;
-  provider: Provider | null;
 };
 
 type BackupRecord = {
@@ -246,11 +232,6 @@ function getEntryTypeMeta(entryType: string) {
 }
 
 const allEntryTypes = Object.keys(entryTypeMeta) as EntryType[];
-const academicEntryTypes: EntryType[] = [
-  'publication',
-  'masters_delivery',
-  'phd_delivery',
-];
 const chronologyEntryTypes = allEntryTypes.filter(
   (type) => !academicEntryTypes.includes(type)
 );
@@ -265,25 +246,6 @@ function toLocalInput(value: string | null) {
   const date = new Date(value);
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
-}
-
-function formatRecordDate(value: string, precision: DatePrecision) {
-  const date = new Date(value);
-  if (precision === 'year') return String(date.getUTCFullYear());
-  if (precision === 'cutoff') return `Through ${date.getUTCFullYear()}`;
-  if (precision === 'month') {
-    return new Intl.DateTimeFormat('en-GB', {
-      month: 'short',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }).format(date);
-  }
-  const formatted = new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
-  return precision === 'estimated' ? `c. ${formatted}` : formatted;
 }
 
 function formatSimpleDate(value: string | null) {
@@ -309,17 +271,11 @@ function statusTone(status: string) {
   if (['active', 'completed', 'verified'].includes(status))
     return 'success' as const;
   if (['failed', 'out_of_service'].includes(status)) return 'danger' as const;
-  if (['scheduled', 'service_due'].includes(status)) return 'warning' as const;
-  if (['in_progress', 'running'].includes(status)) return 'primary' as const;
+  if (['queued', 'scheduled', 'service_due'].includes(status))
+    return 'warning' as const;
+  if (['analysing', 'in_progress', 'running'].includes(status))
+    return 'primary' as const;
   return 'neutral' as const;
-}
-
-function isFutureSampleAnalysis(entry: LabEntry, presentTime: number) {
-  return (
-    entry.entry_type === 'sample_analysis' &&
-    entry.status === 'scheduled' &&
-    new Date(entry.occurred_at).getTime() > presentTime
-  );
 }
 
 function blankDraft() {
@@ -344,7 +300,23 @@ function blankDraft() {
   };
 }
 
-export function LabBookDashboard() {
+export function LabBookDashboard({
+  initialPeriod,
+  initialEntry,
+  initialAdd,
+  initialDue,
+}: {
+  initialPeriod?: LabPeriod;
+  initialEntry?: string;
+  initialAdd?: boolean;
+  initialDue?: boolean;
+}) {
+  const now = useLabClock();
+  const [periodChoice, setPeriod] = useState(initialPeriod);
+  const [showFilters, setShowFilters] = useState(!!initialDue);
+  const [dueOnly, setDueOnly] = useState(!!initialDue);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const openedEntry = useRef(false);
   const queryClient = useQueryClient();
   const [activeView, setActiveView] = useState<
     'records' | 'academic' | 'equipment' | 'backups'
@@ -355,12 +327,13 @@ export function LabBookDashboard() {
   const [statusFilter, setStatusFilter] = useState<'all' | EntryStatus>('all');
   const [yearFilter, setYearFilter] = useState('all');
   const [sortKey, setSortKey] = useState<SortKey>('date');
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(
+    initialPeriod === 'upcoming' || initialPeriod === 'today' ? 'asc' : 'desc'
+  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [showFutureQueue, setShowFutureQueue] = useState(false);
   const [editingEntry, setEditingEntry] = useState<LabEntry | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(!!initialAdd);
   const [draft, setDraft] = useState(blankDraft);
   const [message, setMessage] = useState('');
   const editingMaintenanceAlert = Boolean(
@@ -379,15 +352,10 @@ export function LabBookDashboard() {
   });
   const componentsQuery = useQuery({
     queryKey: ['operations', 'equipment-components'],
-    queryFn: () =>
-      fetchResource<EquipmentComponent>('equipment-components'),
+    queryFn: () => fetchResource<EquipmentComponent>('equipment-components'),
     retry: false,
   });
-  const entriesQuery = useQuery({
-    queryKey: ['operations', 'lab-book'],
-    queryFn: () => fetchResource<LabEntry>('lab-book'),
-    retry: false,
-  });
+  const entriesQuery = useLabEntries();
   const backupsQuery = useQuery({
     queryKey: ['operations', 'backups'],
     queryFn: () => fetchResource<BackupRecord>('backups'),
@@ -439,41 +407,34 @@ export function LabBookDashboard() {
     (componentsQuery.error as Error | null)?.message ??
     (backupsQuery.error as Error | null)?.message;
 
-  const years = useMemo(
+  useEffect(() => {
+    if (!initialEntry || openedEntry.current || !entriesQuery.isSuccess) return;
+    openedEntry.current = true;
+    const match = entries.find((entry) => entry.id === initialEntry);
+    if (match) openEdit(match);
+    else setMessage('This record is no longer available.');
+  }, [entries, entriesQuery.isSuccess, initialEntry]);
+
+  const chronology = useMemo(
     () =>
-      Array.from(
-        new Set(
-          entries.map((entry) => new Date(entry.occurred_at).getUTCFullYear())
-        )
-      )
-        .sort((a, b) => b - a)
-        .map(String),
+      entries.filter((entry) => !academicEntryTypes.includes(entry.entry_type)),
     [entries]
   );
+  const years = useMemo(
+    () =>
+      Array.from(new Set(chronology.map(recordYear)))
+        .sort()
+        .reverse(),
+    [chronology]
+  );
 
-  const futureQueueEntries = useMemo(() => {
-    const presentTime = Date.now();
-    return entries
-      .filter((entry) => isFutureSampleAnalysis(entry, presentTime))
-      .sort(
-        (left, right) =>
-          new Date(left.occurred_at).getTime() -
-          new Date(right.occurred_at).getTime()
-      );
-  }, [entries]);
-
-  const filteredEntries = useMemo(() => {
+  const periods = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase();
-    const presentTime = Date.now();
-    const visible = entries.filter((entry) => {
-      if (academicEntryTypes.includes(entry.entry_type)) return false;
-      if (isFutureSampleAnalysis(entry, presentTime)) return false;
+    const visible = chronology.filter((entry) => {
+      if (dueOnly && !isDue(entry, now)) return false;
       if (typeFilter !== 'all' && entry.entry_type !== typeFilter) return false;
       if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
-      if (
-        yearFilter !== 'all' &&
-        String(new Date(entry.occurred_at).getUTCFullYear()) !== yearFilter
-      )
+      if (yearFilter !== 'all' && recordYear(entry) !== yearFilter)
         return false;
       if (!needle) return true;
       return [
@@ -493,6 +454,31 @@ export function LabBookDashboard() {
         .toLocaleLowerCase()
         .includes(needle);
     });
+    const groups: Record<LabPeriod, LabEntry[]> = {
+      all: visible,
+      past: [],
+      today: [],
+      upcoming: [],
+    };
+    for (const entry of visible) groups[recordPeriod(entry, now)].push(entry);
+    return groups;
+  }, [chronology, dueOnly, now, search, statusFilter, typeFilter, yearFilter]);
+
+  const period =
+    periodChoice ??
+    (periods.today.length
+      ? 'today'
+      : periods.past.length || !periods.upcoming.length
+        ? 'past'
+        : 'upcoming');
+  useEffect(() => {
+    if (periodChoice || !chronology.length) return;
+    setPeriod(period);
+    setSortDirection(period === 'past' ? 'desc' : 'asc');
+  }, [chronology.length, period, periodChoice]);
+
+  const filteredEntries = useMemo(() => {
+    const visible = periods[period];
     const value = (entry: LabEntry): string | number => {
       if (sortKey === 'date') return new Date(entry.occurred_at).getTime();
       if (sortKey === 'type') return getEntryTypeMeta(entry.entry_type).label;
@@ -512,20 +498,35 @@ export function LabBookDashboard() {
             });
       return sortDirection === 'asc' ? comparison : -comparison;
     });
-  }, [
-    entries,
-    search,
-    sortDirection,
-    sortKey,
-    statusFilter,
-    typeFilter,
-    yearFilter,
-  ]);
+  }, [period, periods, sortDirection, sortKey]);
 
   useEffect(
     () => setPage(1),
-    [search, typeFilter, statusFilter, yearFilter, pageSize]
+    [
+      search,
+      typeFilter,
+      statusFilter,
+      yearFilter,
+      dueOnly,
+      pageSize,
+      sortDirection,
+      sortKey,
+    ]
   );
+  useEffect(() => {
+    if (tableRef.current) tableRef.current.scrollTop = 0;
+  }, [
+    page,
+    period,
+    search,
+    typeFilter,
+    statusFilter,
+    yearFilter,
+    dueOnly,
+    pageSize,
+    sortDirection,
+    sortKey,
+  ]);
 
   const pageCount = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
   const safePage = Math.min(page, pageCount);
@@ -619,11 +620,13 @@ export function LabBookDashboard() {
     }
   }
 
-  const hasFilters =
-    search ||
-    typeFilter !== 'all' ||
-    statusFilter !== 'all' ||
-    yearFilter !== 'all';
+  const activeFilters = [
+    dueOnly,
+    typeFilter !== 'all',
+    statusFilter !== 'all',
+    yearFilter !== 'all',
+  ].filter(Boolean).length;
+  const hasFilters = !!(search || activeFilters);
 
   if (databaseError) {
     return (
@@ -637,107 +640,108 @@ export function LabBookDashboard() {
 
   return (
     <div className="min-w-0 space-y-workspace">
-      <header className="flex flex-col gap-2 border-b pb-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-cyan-700 dark:text-cyan-300">
-            P2L scientific record
-          </p>
-          <h1 className="mt-1 font-display text-lg font-semibold tracking-[-0.025em]">
-            Lab book
-          </h1>
-        </div>
-        <p className="font-mono text-[11px] text-muted-foreground">
-          {years.length
-            ? `${years[years.length - 1]}—${years[0]}`
-            : 'No records'}
-        </p>
-      </header>
-
-      <div
-        className="flex items-center gap-1 border-b"
-        role="tablist"
-        aria-label="Lab book views"
+      <PageHeader
+        title="Lab book"
+        actions={
+          activeView === 'records' && (
+            <Button onClick={() => openNew()}>
+              <Plus className="mr-1.5 h-4 w-4" />
+              Add record
+            </Button>
+          )
+        }
       >
-        {(
-          [
-            ['records', 'Chronology', FileCheck2],
-            ['academic', 'Publications & dissertations', BookMarked],
-            ['equipment', 'Equipment', Gauge],
-            ['backups', 'Backups', Database],
-          ] as const
-        ).map(([value, label, Icon]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={activeView === value}
-            onClick={() => setActiveView(value)}
-            className={cn(
-              'relative flex h-8 items-center gap-2 px-3 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground',
-              activeView === value &&
-                'text-foreground after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:bg-cyan-500'
-            )}
-          >
-            <Icon className="h-3.5 w-3.5" /> {label}
-          </button>
-        ))}
-      </div>
+        <ViewSwitcher
+          label="Lab book views"
+          value={activeView}
+          onChange={setActiveView}
+          options={
+            [
+              ['records', 'Chronology', FileCheck2],
+              ['academic', 'Publications & dissertations', BookMarked],
+              ['equipment', 'Equipment', Gauge],
+              ['backups', 'Backups', Database],
+            ] as const
+          }
+        />
+      </PageHeader>
 
       {activeView === 'records' ? (
-        <section className="overflow-hidden rounded-lg border bg-card shadow-sm">
-          <div className="border-b p-panel">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-              <div className="min-w-0 lg:mr-auto">
-                <h2 className="text-sm font-semibold">Chronological record</h2>
-                <p className="text-[11px] text-muted-foreground">
-                  {filteredEntries.length.toLocaleString('en-US')} matching
-                  records through the present · click a row to inspect or edit
-                </p>
-              </div>
-              <label className="relative">
-                <span className="sr-only">Search records</span>
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search people, projects, equipment, sources…"
-                  className="pl-9 lg:w-[360px]"
-                />
-              </label>
-              <Button onClick={() => openNew('results_delivery')}>
-                <Plus className="mr-2 h-4 w-4" /> Add record
-              </Button>
+        <section className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex flex-wrap items-center gap-2 border-b px-panel py-1.5">
+            <div
+              className="flex max-w-full gap-0.5 overflow-x-auto rounded-md border bg-muted/50 p-0.5"
+              role="group"
+              aria-label="Record dates"
+            >
+              {(['past', 'today', 'upcoming', 'all'] as const).map((value) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  variant={period === value ? 'default' : 'ghost'}
+                  aria-pressed={period === value}
+                  className="gap-1.5 px-2 capitalize focus-visible:ring-inset"
+                  onClick={() => {
+                    setPeriod(value);
+                    setSortKey('date');
+                    setSortDirection(
+                      value === 'upcoming' || value === 'today' ? 'asc' : 'desc'
+                    );
+                    setPage(1);
+                  }}
+                >
+                  {value}
+                  <span className="font-normal tabular-nums">
+                    {periods[value].length}
+                  </span>
+                </Button>
+              ))}
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant={showFutureQueue ? 'secondary' : 'outline'}
-                aria-expanded={showFutureQueue}
-                aria-controls="future-sample-queue"
-                disabled={!futureQueueEntries.length}
-                onClick={() => setShowFutureQueue((value) => !value)}
-              >
-                <CalendarClock className="mr-2 h-3.5 w-3.5" />
-                {futureQueueEntries.length
-                  ? `Future sample queue (${futureQueueEntries.length})`
-                  : 'No future analyses'}
-                <ChevronRight
-                  className={cn(
-                    'ml-2 h-3.5 w-3.5 transition-transform',
-                    showFutureQueue && 'rotate-90'
-                  )}
-                />
-              </Button>
-              <p className="text-[11px] text-muted-foreground">
-                Planned analyses stay separate from the laboratory record.
-              </p>
-            </div>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-[180px_150px_120px_auto_1fr]">
+            <span
+              className="ml-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex"
+              suppressHydrationWarning
+            >
+              <CalendarClock className="h-3.5 w-3.5" />
+              {now.toLocaleDateString('en-GB', {
+                weekday: 'short',
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+              })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 border-b bg-muted/30 p-2">
+            <label className="relative min-w-0 flex-1">
+              <span className="sr-only">Search records</span>
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                type="search"
+                placeholder="Search records"
+                className="pl-8"
+              />
+            </label>
+            <Button
+              className="lg:hidden"
+              variant="outline"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters((open) => !open)}
+            >
+              <Filter className="mr-1.5 h-3.5 w-3.5" /> Filters
+              {activeFilters ? ` (${activeFilters})` : ''}
+            </Button>
+            <div
+              className={cn(
+                'w-full grid-cols-2 items-center gap-1.5 sm:grid-cols-[1fr_1fr_auto_auto_auto] lg:grid lg:w-auto lg:grid-cols-[150px_120px_100px_auto_auto]',
+                showFilters ? 'grid' : 'hidden'
+              )}
+            >
               <select
                 aria-label="Filter by record type"
                 value={typeFilter}
                 onChange={(event) =>
-                  setTypeFilter(event.target.value as 'all' | EntryType)
+                  setTypeFilter(event.target.value as typeof typeFilter)
                 }
                 className={selectClassName}
               >
@@ -752,7 +756,7 @@ export function LabBookDashboard() {
                 aria-label="Filter by status"
                 value={statusFilter}
                 onChange={(event) =>
-                  setStatusFilter(event.target.value as 'all' | EntryStatus)
+                  setStatusFilter(event.target.value as typeof statusFilter)
                 }
                 className={selectClassName}
               >
@@ -760,6 +764,8 @@ export function LabBookDashboard() {
                 <option value="completed">Completed</option>
                 <option value="in_progress">Ongoing</option>
                 <option value="scheduled">Scheduled</option>
+                <option value="queued">Queued</option>
+                <option value="analysing">Analysing</option>
                 <option value="failed">Failed</option>
                 <option value="cancelled">Cancelled</option>
               </select>
@@ -774,6 +780,15 @@ export function LabBookDashboard() {
                   <option key={year}>{year}</option>
                 ))}
               </select>
+              <label className="flex items-center gap-1.5 px-1 text-xs">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={dueOnly}
+                  onChange={(event) => setDueOnly(event.target.checked)}
+                />
+                Due only
+              </label>
               <Button
                 variant="outline"
                 disabled={!hasFilters}
@@ -782,76 +797,28 @@ export function LabBookDashboard() {
                   setTypeFilter('all');
                   setStatusFilter('all');
                   setYearFilter('all');
+                  setDueOnly(false);
                 }}
               >
-                <RotateCcw className="mr-2 h-3.5 w-3.5" /> Reset
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Reset
               </Button>
-              {message ? (
-                <p
-                  className="self-center text-xs text-emerald-700 lg:justify-self-end dark:text-emerald-300"
-                  aria-live="polite"
-                >
-                  {message}
-                </p>
-              ) : null}
             </div>
           </div>
-          {showFutureQueue ? (
-            <div
-              id="future-sample-queue"
-              className="border-b bg-cyan-50/35 dark:bg-cyan-950/10"
-            >
-              <div className="flex items-end justify-between gap-3 border-b p-panel">
-                <div>
-                  <h3 className="text-xs font-semibold">Upcoming analyses</h3>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    Nearest scheduled start first
-                  </p>
-                </div>
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {futureQueueEntries.length} scheduled
-                </span>
-              </div>
-              <div className="max-h-72 overflow-y-auto overscroll-contain">
-                {futureQueueEntries.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => openEdit(entry)}
-                    className="grid w-full gap-1 border-b p-panel text-left transition-colors last:border-b-0 hover:bg-cyan-50 focus-visible:bg-cyan-50 sm:grid-cols-[150px_minmax(0,1fr)_110px] sm:items-center dark:hover:bg-cyan-950/25 dark:focus-visible:bg-cyan-950/25"
-                  >
-                    <span className="font-mono text-[11px] font-medium tabular-nums text-cyan-800 dark:text-cyan-200">
-                      {formatRecordDate(entry.occurred_at, entry.date_precision)}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block truncate text-xs font-semibold">
-                        {entry.title}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-                        {[entry.subject, entry.institution, entry.project_reference]
-                          .filter(Boolean)
-                          .join(' · ') || 'Sample analysis'}
-                      </span>
-                    </span>
-                    <span className="flex items-center gap-2 sm:justify-end">
-                      {entry.quantity !== null ? (
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {entry.quantity} analyses
-                        </span>
-                      ) : null}
-                      <StatusPill tone={statusTone(entry.status)}>
-                        {statusLabel(entry)}
-                      </StatusPill>
-                    </span>
-                  </button>
-                ))}
-              </div>
+          {message && (
+            <div role="status" className="border-b px-panel py-1.5 text-xs">
+              {message}
             </div>
-          ) : null}
+          )}
           {pagedEntries.length ? (
-            <div className="workspace-table overflow-auto" tabIndex={0} role="region" aria-label="Laboratory records">
-              <table className="w-full min-w-[1060px] text-left text-xs">
-                <thead className="border-b bg-slate-50/80 font-mono text-[9px] uppercase tracking-[0.08em] text-muted-foreground dark:bg-slate-900/70">
+            <div
+              ref={tableRef}
+              className="workspace-table max-h-[max(240px,calc(100dvh-290px))] lg:max-h-[max(240px,calc(100dvh-204px))] overflow-auto"
+              tabIndex={0}
+              role="region"
+              aria-label="Laboratory records"
+            >
+              <table className="w-full min-w-[910px] table-fixed whitespace-nowrap text-left text-xs">
+                <thead className="border-b text-muted-foreground">
                   <tr>
                     <SortableHead
                       label="Date"
@@ -859,7 +826,7 @@ export function LabBookDashboard() {
                       active={sortKey}
                       direction={sortDirection}
                       onSort={changeSort}
-                      className="w-[132px] pl-6"
+                      className="w-[118px]"
                     />
                     <SortableHead
                       label="Record"
@@ -874,7 +841,7 @@ export function LabBookDashboard() {
                       active={sortKey}
                       direction={sortDirection}
                       onSort={changeSort}
-                      className="w-[150px]"
+                      className="w-[132px]"
                     />
                     <SortableHead
                       label="Person / project"
@@ -882,7 +849,7 @@ export function LabBookDashboard() {
                       active={sortKey}
                       direction={sortDirection}
                       onSort={changeSort}
-                      className="w-[220px]"
+                      className="w-[17%]"
                     />
                     <SortableHead
                       label="Qty"
@@ -890,7 +857,7 @@ export function LabBookDashboard() {
                       active={sortKey}
                       direction={sortDirection}
                       onSort={changeSort}
-                      className="w-[90px] text-right"
+                      className="w-[68px] text-right"
                     />
                     <SortableHead
                       label="Status"
@@ -900,7 +867,8 @@ export function LabBookDashboard() {
                       onSort={changeSort}
                       className="w-[110px]"
                     />
-                    <th className="w-12 px-3">
+                    <th className="w-[108px] px-2 font-medium">Next due</th>
+                    <th className="w-9">
                       <span className="sr-only">Edit</span>
                     </th>
                   </tr>
@@ -913,80 +881,130 @@ export function LabBookDashboard() {
                       <tr
                         key={entry.id}
                         onClick={() => openEdit(entry)}
-                        className="group cursor-pointer align-top transition-colors hover:bg-cyan-50/50 dark:hover:bg-cyan-950/15"
+                        className="group cursor-pointer hover:bg-muted/50"
                       >
-                        <td className="relative px-2 py-1.5 pl-4 font-mono text-[11px] font-medium tabular-nums whitespace-nowrap">
+                        <td className="px-2">
                           <span
                             className={cn(
-                              'absolute inset-y-0 left-0 w-1',
-                              meta.color
+                              'font-medium',
+                              recordPeriod(entry, now) === 'today' &&
+                                'text-primary',
+                              recordPeriod(entry, now) === 'upcoming' &&
+                                'text-success'
                             )}
-                          />
-                          {formatRecordDate(
-                            entry.occurred_at,
-                            entry.date_precision
-                          )}
-                          {entry.reported_at ? (
-                            <span className="mt-1 flex items-center gap-1 text-[9px] font-normal text-muted-foreground">
-                              <CalendarClock className="h-3 w-3" /> reported{' '}
-                              {formatSimpleDate(entry.reported_at)}
+                          >
+                            {formatRecordDate(
+                              entry.occurred_at,
+                              entry.date_precision
+                            )}
+                          </span>
+                        </td>
+                        <td className="px-2">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              className="truncate text-left font-medium hover:text-primary"
+                              title={entry.title}
+                            >
+                              {entry.title}
+                            </button>
+                            <span
+                              className="shrink-0"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <InlineHelp label={`Details for ${entry.title}`}>
+                                <strong>{entry.title}</strong>
+                                {entry.description && (
+                                  <div>{entry.description}</div>
+                                )}
+                                {[
+                                  ['Subject', entry.subject],
+                                  ['Project', entry.project_reference],
+                                  ['Institution', entry.institution],
+                                  ['Equipment', entry.asset?.name],
+                                  ['Material', entry.material],
+                                  ['Performed by', entry.performed_by],
+                                  [
+                                    'Reported',
+                                    entry.reported_at &&
+                                      formatSimpleDate(entry.reported_at),
+                                  ],
+                                  [
+                                    'Due',
+                                    entry.next_due_at &&
+                                      formatSimpleDate(entry.next_due_at),
+                                  ],
+                                  ['Source', entry.source_reference],
+                                ].map(
+                                  ([label, value]) =>
+                                    value && (
+                                      <div key={label}>
+                                        <strong>{label}</strong> · {value}
+                                      </div>
+                                    )
+                                )}
+                              </InlineHelp>
                             </span>
-                          ) : null}
+                          </div>
                         </td>
-                        <td className="max-w-[520px] px-2 py-1.5">
-                          <p className="font-semibold leading-5 text-foreground">
-                            {entry.title}
-                          </p>
-                          {entry.description || entry.source_reference ? (
-                            <details onClick={(event) => event.stopPropagation()} className="text-[11px] text-muted-foreground">
-                              <summary className="w-fit cursor-pointer rounded-sm py-0.5">Details and source</summary>
-                              {entry.description ? <p className="max-w-[70ch] whitespace-normal py-1 leading-4">{entry.description}</p> : null}
-                              {entry.source_reference ? <p className="max-w-[70ch] break-all py-1 font-mono">Source · {entry.source_reference}</p> : null}
-                            </details>
-                          ) : null}
-                        </td>
-                        <td className="px-2 py-1.5">
-                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium">
+                        <td className="px-2">
+                          <span className="flex items-center gap-1.5">
                             <span
                               className={cn(
-                                'grid h-5 w-5 place-items-center rounded',
-                                meta.color,
-                                'text-white'
+                                'grid h-5 w-5 shrink-0 place-items-center rounded text-white',
+                                meta.color
                               )}
                             >
                               <Icon className="h-3 w-3" />
                             </span>
-                            {meta.short}
+                            <span className="truncate" title={meta.label}>
+                              {meta.short}
+                            </span>
                           </span>
                         </td>
-                        <td className="px-2 py-1.5">
-                          <p className="font-medium">
-                            {entry.subject ??
-                              entry.project_reference ??
-                              entry.asset?.asset_code ??
-                              '—'}
-                          </p>
-                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                            {entry.project_reference && entry.subject
-                              ? entry.project_reference
-                              : (entry.institution ??
-                                entry.asset?.name ??
-                                entry.material ??
-                                '')}
-                          </p>
+                        <td
+                          className="truncate px-2"
+                          title={
+                            entry.subject ??
+                            entry.project_reference ??
+                            entry.asset?.name ??
+                            ''
+                          }
+                        >
+                          {entry.subject ??
+                            entry.project_reference ??
+                            entry.asset?.asset_code ??
+                            entry.institution ??
+                            entry.material ??
+                            '—'}
                         </td>
-                        <td className="px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
-                          {entry.quantity === null
-                            ? '—'
-                            : entry.quantity.toLocaleString('en-US')}
+                        <td className="px-2 text-right tabular-nums">
+                          {entry.quantity?.toLocaleString('en-US') ?? '—'}
                         </td>
-                        <td className="px-2 py-1.5">
-                          <StatusPill tone={statusTone(entry.status)}>
+                        <td className="px-2">
+                          <StatusPill
+                            className="capitalize"
+                            tone={statusTone(entry.status)}
+                          >
                             {statusLabel(entry)}
                           </StatusPill>
                         </td>
-                        <td className="px-2 py-1.5 text-right">
-                          <button type="button" onClick={(event) => { event.stopPropagation(); openEdit(entry); }} aria-label={`Edit ${entry.title}`} className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary">
+                        <td
+                          className={cn(
+                            'px-2',
+                            isDue(entry, now)
+                              ? 'text-amber-800 dark:text-amber-300'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {formatSimpleDate(entry.next_due_at)}
+                        </td>
+                        <td className="px-1 text-right">
+                          <button
+                            type="button"
+                            aria-label={`Edit ${entry.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
+                          >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
                         </td>
@@ -998,11 +1016,23 @@ export function LabBookDashboard() {
             </div>
           ) : (
             <EmptyState
-              title={entriesQuery.isPending ? 'Loading laboratory records' : 'No matching records'}
-              description={entriesQuery.isPending ? 'Retrieving the laboratory chronology.' : 'Change the search or filters, or add a new lab-book record.'}
+              title={
+                entriesQuery.isPending
+                  ? 'Loading laboratory records'
+                  : period === 'today'
+                    ? 'No records today'
+                    : period === 'all'
+                      ? 'No matching records'
+                      : `No ${period} records`
+              }
+              description={
+                entriesQuery.isPending
+                  ? 'Retrieving the laboratory chronology.'
+                  : 'Change the search or filters, or add a new lab-book record.'
+              }
             />
           )}
-          <div className="flex flex-col gap-3 border-t bg-slate-50/60 px-4 py-3 text-[11px] text-muted-foreground sm:flex-row sm:items-center dark:bg-slate-900/40">
+          <div className="flex flex-wrap items-center gap-2 border-t bg-muted/30 px-panel py-1.5 text-xs text-muted-foreground">
             <label className="flex items-center gap-2">
               Rows
               <select
@@ -1015,7 +1045,7 @@ export function LabBookDashboard() {
                 ))}
               </select>
             </label>
-            <span className="sm:ml-auto">
+            <span className="ml-auto">
               Page {safePage} of {pageCount}
             </span>
             <div className="flex gap-1">
@@ -1064,32 +1094,18 @@ export function LabBookDashboard() {
       ) : null}
       {activeView === 'backups' ? <BackupsView backups={backups} /> : null}
 
-      {editorOpen ? (
-        <div
-          className="fixed inset-0 z-[70] flex justify-end bg-slate-950/35 backdrop-blur-[2px]"
-          onMouseDown={(event) => {
-            if (event.currentTarget === event.target) setEditorOpen(false);
-          }}
-        >
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="entry-editor-title"
-            className="h-full w-full max-w-xl overflow-y-auto border-l bg-background shadow-2xl"
+      <Dialog.Root open={editorOpen} onOpenChange={setEditorOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[70] bg-slate-950/35" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="fixed inset-y-0 right-0 z-[71] w-full max-w-xl overflow-y-auto border-l bg-background shadow-2xl"
           >
             <form onSubmit={submitEntry}>
-              <div className="sticky top-0 z-10 flex items-start justify-between border-b bg-background/95 px-5 py-4 backdrop-blur">
-                <div>
-                  <p className="font-mono text-[9px] uppercase tracking-[0.12em] text-cyan-700 dark:text-cyan-300">
-                    {editingEntry ? 'Record editor' : 'New chronology entry'}
-                  </p>
-                  <h2
-                    id="entry-editor-title"
-                    className="mt-1 font-display text-xl font-semibold"
-                  >
-                    {editingEntry ? 'Edit record' : 'Add to lab book'}
-                  </h2>
-                </div>
+              <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-background px-3 py-2">
+                <Dialog.Title className="text-base font-semibold">
+                  {editingEntry ? 'Edit record' : 'Add to lab book'}
+                </Dialog.Title>
                 <button
                   type="button"
                   onClick={() => setEditorOpen(false)}
@@ -1101,20 +1117,18 @@ export function LabBookDashboard() {
               </div>
 
               <div className="space-y-3 p-3">
-                {editingMaintenanceAlert ? (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
-                    This alert is generated from the equipment schedule. You
-                    can reschedule it or update its status here; manage its
-                    identity, interval, and components from Equipment.
+                {editingEntry?.source_key && (
+                  <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                    {editingMaintenanceAlert
+                      ? 'Equipment schedule'
+                      : 'Linked source'}
+                    <InlineHelp label="About this record">
+                      {editingMaintenanceAlert
+                        ? 'Update the date and status here. Manage the interval, equipment and components in Equipment.'
+                        : 'The original source stays linked when you edit this record.'}
+                    </InlineHelp>
                   </div>
-                ) : editingEntry?.source_key ? (
-                  <div className="rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-[11px] leading-5 text-cyan-900 dark:border-cyan-900 dark:bg-cyan-950/40 dark:text-cyan-200">
-                    This record was reconstructed from source material. Edits
-                    are preserved and the original source remains linked for
-                    audit.
-                  </div>
-                ) : null}
-
+                )}
                 <EditorSection title="Record identity">
                   <div className="grid grid-cols-2 gap-3">
                     <Field label="Record type">
@@ -1150,6 +1164,12 @@ export function LabBookDashboard() {
                         <option value="completed">Completed / delivered</option>
                         <option value="in_progress">Ongoing</option>
                         <option value="scheduled">Scheduled</option>
+                        {editingEntry?.status === 'queued' && (
+                          <option value="queued">Queued</option>
+                        )}
+                        {editingEntry?.status === 'analysing' && (
+                          <option value="analysing">Analysing</option>
+                        )}
                         {!editingMaintenanceAlert ? (
                           <>
                             <option value="failed">Failed</option>
@@ -1210,170 +1230,170 @@ export function LabBookDashboard() {
 
                 {!editingMaintenanceAlert ? (
                   <EditorSection title="Scientific context">
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="Person / recipient">
-                      <Input
-                        value={draft.subject}
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Person / recipient">
+                        <Input
+                          value={draft.subject}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              subject: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Institution">
+                        <Input
+                          value={draft.institution}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              institution: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Project / core">
+                        <Input
+                          value={draft.projectReference}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              projectReference: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Material">
+                        <Input
+                          value={draft.material}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              material: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Number of analyses">
+                        <Input
+                          min="0"
+                          step="1"
+                          type="number"
+                          value={draft.quantity}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              quantity: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Equipment">
+                        <select
+                          value={draft.assetId}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              assetId: event.target.value,
+                            }))
+                          }
+                          className={selectClassName}
+                        >
+                          <option value="">No equipment</option>
+                          {assets.map((asset) => (
+                            <option key={asset.id} value={asset.id}>
+                              {asset.asset_code} · {asset.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    </div>
+                    <Field label="Description / findings">
+                      <textarea
+                        value={draft.description}
                         onChange={(event) =>
                           setDraft((value) => ({
                             ...value,
-                            subject: event.target.value,
+                            description: event.target.value,
                           }))
                         }
+                        className={cn(textareaClassName, 'min-h-32 leading-5')}
                       />
                     </Field>
-                    <Field label="Institution">
-                      <Input
-                        value={draft.institution}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            institution: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label="Project / core">
-                      <Input
-                        value={draft.projectReference}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            projectReference: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label="Material">
-                      <Input
-                        value={draft.material}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            material: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label="Number of analyses">
-                      <Input
-                        min="0"
-                        step="1"
-                        type="number"
-                        value={draft.quantity}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            quantity: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label="Equipment">
-                      <select
-                        value={draft.assetId}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            assetId: event.target.value,
-                          }))
-                        }
-                        className={selectClassName}
-                      >
-                        <option value="">No equipment</option>
-                        {assets.map((asset) => (
-                          <option key={asset.id} value={asset.id}>
-                            {asset.asset_code} · {asset.name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
-                  <Field label="Description / findings">
-                    <textarea
-                      value={draft.description}
-                      onChange={(event) =>
-                        setDraft((value) => ({
-                          ...value,
-                          description: event.target.value,
-                        }))
-                      }
-                      className={cn(textareaClassName, 'min-h-32 leading-5')}
-                    />
-                  </Field>
                   </EditorSection>
                 ) : null}
 
                 {!editingMaintenanceAlert ? (
                   <EditorSection title="Traceability">
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="Performed by">
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Performed by">
+                        <Input
+                          value={draft.performedBy}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              performedBy: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Provider">
+                        <select
+                          value={draft.providerId}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              providerId: event.target.value,
+                            }))
+                          }
+                          className={selectClassName}
+                        >
+                          <option value="">No provider</option>
+                          {providers.map((provider) => (
+                            <option key={provider.id} value={provider.id}>
+                              {provider.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field label="Reported at">
+                        <Input
+                          type="datetime-local"
+                          value={draft.reportedAt}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              reportedAt: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Next due">
+                        <Input
+                          type="datetime-local"
+                          value={draft.nextDueAt}
+                          onChange={(event) =>
+                            setDraft((value) => ({
+                              ...value,
+                              nextDueAt: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Source reference">
                       <Input
-                        value={draft.performedBy}
+                        value={draft.sourceReference}
                         onChange={(event) =>
                           setDraft((value) => ({
                             ...value,
-                            performedBy: event.target.value,
+                            sourceReference: event.target.value,
                           }))
                         }
+                        placeholder="File, email, notebook page, DOI…"
                       />
                     </Field>
-                    <Field label="Provider">
-                      <select
-                        value={draft.providerId}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            providerId: event.target.value,
-                          }))
-                        }
-                        className={selectClassName}
-                      >
-                        <option value="">No provider</option>
-                        {providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label="Reported at">
-                      <Input
-                        type="datetime-local"
-                        value={draft.reportedAt}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            reportedAt: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label="Next due">
-                      <Input
-                        type="datetime-local"
-                        value={draft.nextDueAt}
-                        onChange={(event) =>
-                          setDraft((value) => ({
-                            ...value,
-                            nextDueAt: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                  </div>
-                  <Field label="Source reference">
-                    <Input
-                      value={draft.sourceReference}
-                      onChange={(event) =>
-                        setDraft((value) => ({
-                          ...value,
-                          sourceReference: event.target.value,
-                        }))
-                      }
-                      placeholder="File, email, notebook page, DOI…"
-                    />
-                  </Field>
                   </EditorSection>
                 ) : null}
               </div>
@@ -1415,9 +1435,9 @@ export function LabBookDashboard() {
                 </Button>
               </div>
             </form>
-          </aside>
-        </div>
-      ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }
@@ -1440,7 +1460,16 @@ function SortableHead({
   const Icon =
     active === sort ? (direction === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
   return (
-    <th className={cn('px-3 py-2.5 font-medium', className)}>
+    <th
+      aria-sort={
+        active === sort
+          ? direction === 'asc'
+            ? 'ascending'
+            : 'descending'
+          : undefined
+      }
+      className={cn('h-8 px-2 font-medium', className)}
+    >
       <button
         type="button"
         onClick={() => onSort(sort)}
@@ -1540,15 +1569,10 @@ function AcademicView({
     <section className="overflow-hidden rounded-lg border bg-card shadow-sm">
       <div className="border-b p-panel">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-          <div className="min-w-0 lg:mr-auto">
-            <h2 className="text-sm font-semibold">
-              Publications & dissertations
-            </h2>
-            <p className="text-[11px] text-muted-foreground">
-              {publications.length} publications · {masters.length} MSc ·{' '}
-              {phds.length} PhD
-            </p>
-          </div>
+          <span className="mr-auto text-xs font-medium">
+            {publications.length} publications · {masters.length} MSc ·{' '}
+            {phds.length} PhD
+          </span>
           <label className="relative">
             <span className="sr-only">
               Search publications and dissertations
@@ -1584,50 +1608,58 @@ function AcademicView({
             </h3>
           </div>
           {publications.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-xs">
-                <thead className="border-b font-mono text-[9px] uppercase tracking-[0.08em] text-muted-foreground">
-                  <tr>
-                    <th className="w-20 px-4 py-2.5 font-medium">Year</th>
-                    <th className="px-3 py-2.5 font-medium">Publication</th>
-                    <th className="w-[34%] px-3 py-2.5 font-medium">Source</th>
-                    <th className="w-10 px-3 py-2.5">
-                      <span className="sr-only">Edit</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {publications.map((entry) => (
-                    <tr
-                      key={entry.id}
-                      onClick={() => onEdit(entry)}
-                      className="group cursor-pointer align-top transition-colors hover:bg-violet-50/45 dark:hover:bg-violet-950/15"
+            <Table className="min-w-[600px] table-fixed">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-28">Date</TableHead>
+                  <TableHead>Publication</TableHead>
+                  <TableHead className="w-1/4">Authors</TableHead>
+                  <TableHead className="w-1/4">Source</TableHead>
+                  <TableHead className="w-9">
+                    <span className="sr-only">Edit</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {publications.map((entry) => (
+                  <TableRow
+                    key={entry.id}
+                    onClick={() => onEdit(entry)}
+                    className="cursor-pointer"
+                  >
+                    <TableCell>
+                      {formatRecordDate(
+                        entry.occurred_at,
+                        entry.date_precision
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        className="block w-full truncate text-left font-medium text-primary"
+                        title={entry.title}
+                      >
+                        {entry.title}
+                      </button>
+                    </TableCell>
+                    <TableCell
+                      className="truncate"
+                      title={entry.subject ?? undefined}
                     >
-                      <td className="px-4 py-3 font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
-                        {formatRecordDate(
-                          entry.occurred_at,
-                          entry.date_precision
-                        )}
-                      </td>
-                      <td className="px-3 py-3">
-                        <p className="font-semibold leading-5">{entry.title}</p>
-                        <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
-                          {entry.subject ?? 'Authors not recorded'}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3 text-[11px] leading-4 text-muted-foreground">
-                        <p className="line-clamp-3">
-                          {entry.institution ?? '—'}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3">
-                        <Pencil className="h-3.5 w-3.5 text-slate-300 group-hover:text-violet-600" />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      {entry.subject ?? '—'}
+                    </TableCell>
+                    <TableCell
+                      className="truncate"
+                      title={entry.institution ?? undefined}
+                    >
+                      {entry.institution ?? '—'}
+                    </TableCell>
+                    <TableCell>
+                      <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           ) : (
             <EmptyState
               title="No matching publications"
@@ -1696,7 +1728,7 @@ function DegreeList({
               key={entry.id}
               type="button"
               onClick={() => onEdit(entry)}
-              className="group flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-900/60"
+              className="group flex h-8 w-full items-center gap-2 px-2 text-left hover:bg-slate-50 dark:hover:bg-slate-900/60"
             >
               <span
                 className={cn(
@@ -1704,13 +1736,11 @@ function DegreeList({
                   tone === 'sky' ? 'bg-sky-500' : 'bg-indigo-500'
                 )}
               />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium">
-                  {entry.subject ?? entry.title}
-                </span>
-                <span className="mt-0.5 block font-mono text-[9px] text-muted-foreground">
-                  {formatRecordDate(entry.occurred_at, entry.date_precision)}
-                </span>
+              <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                {entry.subject ?? entry.title}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {formatRecordDate(entry.occurred_at, entry.date_precision)}
               </span>
               <Pencil className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-300 group-hover:text-cyan-600" />
             </button>
@@ -1936,8 +1966,8 @@ function EquipmentView({
 
   function saveAsset(event: FormEvent) {
     event.preventDefault();
-    const assetScheduleIsPartial = Boolean(draft.nextServiceAt) !==
-      Boolean(draft.maintenanceIntervalMonths);
+    const assetScheduleIsPartial =
+      Boolean(draft.nextServiceAt) !== Boolean(draft.maintenanceIntervalMonths);
     const incompleteComponent = componentDrafts.find(
       (component) =>
         Boolean(component.nextMaintenanceAt) !==
@@ -1996,12 +2026,9 @@ function EquipmentView({
     <>
       <section className="overflow-hidden rounded-lg border bg-card shadow-sm">
         <div className="flex flex-col gap-3 border-b p-panel sm:flex-row sm:items-center">
-          <div className="sm:mr-auto">
-            <h2 className="text-sm font-semibold">Equipment register</h2>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {assets.length} assets · select a card to edit its service record.
-            </p>
-          </div>
+          <h2 className="mr-auto text-sm font-semibold">
+            Equipment register ({assets.length})
+          </h2>
           {message ? (
             <p
               className="text-xs text-emerald-700 dark:text-emerald-300"
@@ -2015,60 +2042,61 @@ function EquipmentView({
           </Button>
         </div>
         {assets.length ? (
-          <div className="grid gap-px bg-border md:grid-cols-2 xl:grid-cols-3">
-            {assets.map((asset) => (
-              <button
-                key={asset.id}
-                type="button"
-                onClick={() => openAsset(asset)}
-                className="group bg-card p-4 text-left transition-colors hover:bg-cyan-50/50 dark:hover:bg-cyan-950/15"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <span className="font-mono text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Code</TableHead>
+                <TableHead>Equipment</TableHead>
+                <TableHead>Manufacturer</TableHead>
+                <TableHead>Model</TableHead>
+                <TableHead>Location</TableHead>
+                <TableHead>Next service</TableHead>
+                <TableHead className="text-right">Components</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>
+                  <span className="sr-only">Edit</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {assets.map((asset) => (
+                <TableRow
+                  key={asset.id}
+                  className="cursor-pointer"
+                  onClick={() => openAsset(asset)}
+                >
+                  <TableCell className="font-mono">
                     {asset.asset_code}
-                  </span>
-                  <span className="flex items-center gap-2">
+                  </TableCell>
+                  <TableCell>
+                    <button
+                      className="max-w-64 truncate text-left font-medium text-primary"
+                      title={asset.name}
+                    >
+                      {asset.name}
+                    </button>
+                  </TableCell>
+                  <TableCell>{asset.manufacturer ?? '—'}</TableCell>
+                  <TableCell>{asset.model ?? '—'}</TableCell>
+                  <TableCell>{asset.location ?? '—'}</TableCell>
+                  <TableCell>
+                    {formatSimpleDate(asset.next_service_at)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {components.filter((c) => c.asset_id === asset.id).length}
+                  </TableCell>
+                  <TableCell>
                     <StatusPill tone={statusTone(asset.status)}>
                       {asset.status.replace('_', ' ')}
                     </StatusPill>
-                    <Pencil className="h-3.5 w-3.5 text-slate-300 group-hover:text-cyan-600" />
-                  </span>
-                </div>
-                <h3 className="mt-2 font-display text-base font-semibold">
-                  {asset.name}
-                </h3>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {[asset.manufacturer, asset.model]
-                    .filter(Boolean)
-                    .join(' · ') || 'Manufacturer not recorded'}
-                </p>
-                <dl className="mt-4 grid grid-cols-3 gap-3 border-t pt-3 text-[11px]">
-                  <div>
-                    <dt className="text-muted-foreground">Location</dt>
-                    <dd className="mt-0.5 font-medium">
-                      {asset.location ?? '—'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Next service</dt>
-                    <dd className="mt-0.5 font-mono">
-                      {formatSimpleDate(asset.next_service_at)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Components</dt>
-                    <dd className="mt-0.5 font-medium">
-                      {
-                        components.filter(
-                          (component) => component.asset_id === asset.id
-                        ).length
-                      }
-                    </dd>
-                  </div>
-                </dl>
-              </button>
-            ))}
-          </div>
+                  </TableCell>
+                  <TableCell>
+                    <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         ) : (
           <EmptyState
             title="No equipment assets"
@@ -2307,153 +2335,158 @@ function EquipmentView({
 
                 <div id="equipment-components" className="scroll-mt-24">
                   <EditorSection title="Components & component maintenance">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[11px] leading-5 text-muted-foreground">
-                      Track serviceable parts separately and give each one its
-                      own recurring alert.
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        setComponentDrafts((value) => [
-                          ...value,
-                          newComponentDraft(),
-                        ])
-                      }
-                    >
-                      <Plus className="mr-1.5 h-3.5 w-3.5" /> Add component
-                    </Button>
-                  </div>
-                  {scheduleError.includes('needs both') ? (
-                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
-                      {scheduleError}
-                    </p>
-                  ) : null}
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[11px] leading-5 text-muted-foreground">
+                        Track serviceable parts separately and give each one its
+                        own recurring alert.
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setComponentDrafts((value) => [
+                            ...value,
+                            newComponentDraft(),
+                          ])
+                        }
+                      >
+                        <Plus className="mr-1.5 h-3.5 w-3.5" /> Add component
+                      </Button>
+                    </div>
+                    {scheduleError.includes('needs both') ? (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+                        {scheduleError}
+                      </p>
+                    ) : null}
 
-                  {componentDrafts.length ? (
-                    <div className="divide-y border-y">
-                      {componentDrafts.map((component, index) => (
-                        <div key={component.key} className="space-y-3 py-4">
-                          <div className="flex items-end gap-2">
-                            <div className="min-w-0 flex-1">
-                              <Field label={`Component ${index + 1}`}>
+                    {componentDrafts.length ? (
+                      <div className="divide-y border-y">
+                        {componentDrafts.map((component, index) => (
+                          <div key={component.key} className="space-y-3 py-4">
+                            <div className="flex items-end gap-2">
+                              <div className="min-w-0 flex-1">
+                                <Field label={`Component ${index + 1}`}>
+                                  <Input
+                                    required
+                                    value={component.name}
+                                    onChange={(event) =>
+                                      setComponentDrafts((value) =>
+                                        value.map((item) =>
+                                          item.key === component.key
+                                            ? {
+                                                ...item,
+                                                name: event.target.value,
+                                              }
+                                            : item
+                                        )
+                                      )
+                                    }
+                                    placeholder="Turbo pump"
+                                  />
+                                </Field>
+                              </div>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                title={`Remove ${component.name || `component ${index + 1}`}`}
+                                onClick={() =>
+                                  setComponentDrafts((value) =>
+                                    value.filter(
+                                      (item) => item.key !== component.key
+                                    )
+                                  )
+                                }
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                            <div className="grid gap-3 sm:grid-cols-3">
+                              <Field label="Last maintenance">
                                 <Input
-                                  required
-                                  value={component.name}
+                                  type="datetime-local"
+                                  value={component.lastMaintenanceAt}
                                   onChange={(event) =>
                                     setComponentDrafts((value) =>
                                       value.map((item) =>
                                         item.key === component.key
-                                          ? { ...item, name: event.target.value }
+                                          ? {
+                                              ...item,
+                                              lastMaintenanceAt:
+                                                event.target.value,
+                                            }
                                           : item
                                       )
                                     )
                                   }
-                                  placeholder="Turbo pump"
+                                />
+                              </Field>
+                              <Field label="Next maintenance">
+                                <Input
+                                  type="datetime-local"
+                                  value={component.nextMaintenanceAt}
+                                  onChange={(event) =>
+                                    setComponentDrafts((value) =>
+                                      value.map((item) =>
+                                        item.key === component.key
+                                          ? {
+                                              ...item,
+                                              nextMaintenanceAt:
+                                                event.target.value,
+                                            }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                />
+                              </Field>
+                              <Field label="Repeat every (months)">
+                                <Input
+                                  min="1"
+                                  step="1"
+                                  type="number"
+                                  value={component.maintenanceIntervalMonths}
+                                  onChange={(event) =>
+                                    setComponentDrafts((value) =>
+                                      value.map((item) =>
+                                        item.key === component.key
+                                          ? {
+                                              ...item,
+                                              maintenanceIntervalMonths:
+                                                event.target.value,
+                                            }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="6"
                                 />
                               </Field>
                             </div>
-                            <Button
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              title={`Remove ${component.name || `component ${index + 1}`}`}
-                              onClick={() =>
-                                setComponentDrafts((value) =>
-                                  value.filter(
-                                    (item) => item.key !== component.key
-                                  )
-                                )
-                              }
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                          <div className="grid gap-3 sm:grid-cols-3">
-                            <Field label="Last maintenance">
+                            <Field label="Maintenance notes">
                               <Input
-                                type="datetime-local"
-                                value={component.lastMaintenanceAt}
+                                value={component.notes}
                                 onChange={(event) =>
                                   setComponentDrafts((value) =>
                                     value.map((item) =>
                                       item.key === component.key
-                                        ? {
-                                            ...item,
-                                            lastMaintenanceAt: event.target.value,
-                                          }
+                                        ? { ...item, notes: event.target.value }
                                         : item
                                     )
                                   )
                                 }
-                              />
-                            </Field>
-                            <Field label="Next maintenance">
-                              <Input
-                                type="datetime-local"
-                                value={component.nextMaintenanceAt}
-                                onChange={(event) =>
-                                  setComponentDrafts((value) =>
-                                    value.map((item) =>
-                                      item.key === component.key
-                                        ? {
-                                            ...item,
-                                            nextMaintenanceAt: event.target.value,
-                                          }
-                                        : item
-                                    )
-                                  )
-                                }
-                              />
-                            </Field>
-                            <Field label="Repeat every (months)">
-                              <Input
-                                min="1"
-                                step="1"
-                                type="number"
-                                value={component.maintenanceIntervalMonths}
-                                onChange={(event) =>
-                                  setComponentDrafts((value) =>
-                                    value.map((item) =>
-                                      item.key === component.key
-                                        ? {
-                                            ...item,
-                                            maintenanceIntervalMonths:
-                                              event.target.value,
-                                          }
-                                        : item
-                                    )
-                                  )
-                                }
-                                placeholder="6"
+                                placeholder="Inspection or replacement instructions"
                               />
                             </Field>
                           </div>
-                          <Field label="Maintenance notes">
-                            <Input
-                              value={component.notes}
-                              onChange={(event) =>
-                                setComponentDrafts((value) =>
-                                  value.map((item) =>
-                                    item.key === component.key
-                                      ? { ...item, notes: event.target.value }
-                                      : item
-                                  )
-                                )
-                              }
-                              placeholder="Inspection or replacement instructions"
-                            />
-                          </Field>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="border-y py-5 text-center text-[11px] text-muted-foreground">
-                      No components recorded yet.
-                    </p>
-                  )}
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="border-y py-5 text-center text-[11px] text-muted-foreground">
+                        No components recorded yet.
+                      </p>
+                    )}
                   </EditorSection>
                 </div>
               </div>
@@ -2501,39 +2534,39 @@ function BackupsView({ backups }: { backups: BackupRecord[] }) {
   return (
     <section className="overflow-hidden rounded-lg border bg-card shadow-sm">
       <div className="border-b p-panel">
-        <h2 className="text-sm font-semibold">Backup register</h2>
-        <p className="mt-0.5 text-[11px] text-muted-foreground">
-          Database, document, configuration, and instrument backup evidence.
-        </p>
+        <h2 className="text-sm font-semibold">
+          Backup register ({backups.length})
+        </h2>
       </div>
       {backups.length ? (
-        <div className="divide-y">
-          {backups.map((backup) => (
-            <article
-              key={backup.id}
-              className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center"
-            >
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                <HardDrive className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold">{backup.system_name}</h3>
-                <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                  {backup.destination ?? 'No destination recorded'} ·{' '}
-                  {backup.backup_type}
-                </p>
-              </div>
-              <div className="sm:ml-auto sm:text-right">
-                <StatusPill tone={statusTone(backup.status)}>
-                  {backup.status}
-                </StatusPill>
-                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                  {formatSimpleDate(backup.started_at)}
-                </p>
-              </div>
-            </article>
-          ))}
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Started</TableHead>
+              <TableHead>System</TableHead>
+              <TableHead>Type</TableHead>
+              <TableHead>Destination</TableHead>
+              <TableHead>Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {backups.map((backup) => (
+              <TableRow key={backup.id}>
+                <TableCell>{formatSimpleDate(backup.started_at)}</TableCell>
+                <TableCell className="font-medium">
+                  {backup.system_name}
+                </TableCell>
+                <TableCell>{backup.backup_type}</TableCell>
+                <TableCell>{backup.destination ?? '—'}</TableCell>
+                <TableCell>
+                  <StatusPill tone={statusTone(backup.status)}>
+                    {backup.status}
+                  </StatusPill>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       ) : (
         <EmptyState
           title="No backup evidence"

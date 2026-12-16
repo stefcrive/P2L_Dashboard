@@ -42,6 +42,7 @@ export function TradingChatAssistant() {
   );
 
   useEffect(() => hydrate(), [hydrate]);
+  useEffect(() => setOpen(false), [pathname]);
 
   const conversation = useMemo(
     () =>
@@ -59,14 +60,14 @@ export function TradingChatAssistant() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [conversation?.messages.length, error, open, pending]);
 
-  if (pathname === '/assistant' || pathname === '/knowledge') return null;
+  if (pathname === '/login' || pathname === '/assistant' || pathname.startsWith('/knowledge')) return null;
 
   return (
     <>
       {open ? (
         <section
           aria-label="P2L Assistant"
-          className="fixed inset-2 z-[90] flex flex-col overflow-hidden rounded-lg border border-slate-200 border-t-2 border-t-sky-500 bg-white shadow-2xl shadow-slate-950/30 dark:border-slate-800 dark:border-t-sky-500 dark:bg-slate-950 sm:inset-auto sm:bottom-20 sm:right-5 sm:h-[min(650px,calc(100dvh-6rem))] sm:w-[420px]"
+          className="fixed inset-2 z-[90] flex flex-col overflow-hidden rounded-lg border border-slate-200 border-t-2 border-t-sky-500 bg-white shadow-2xl shadow-slate-950/30 dark:border-slate-800 dark:border-t-sky-500 dark:bg-slate-950 sm:inset-auto sm:bottom-3 sm:right-3 sm:h-[min(650px,calc(100dvh-2rem))] sm:w-[420px] md:left-[calc(var(--app-sidebar-width)+8px)] md:right-auto"
         >
           <header className="flex h-10 shrink-0 items-center justify-between border-b border-slate-200 px-3 dark:border-slate-800">
             <div className="flex items-center gap-2">
@@ -79,8 +80,8 @@ export function TradingChatAssistant() {
             </div>
             <div className="flex items-center gap-0.5">
               <Link
-                href="/knowledge"
-                aria-label="Open full-page assistant"
+                href="/knowledge?tab=chat&scope=lab"
+                aria-label="Open assistant in Knowledge"
                 title="Open full page"
                 className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-slate-100"
               >
@@ -114,14 +115,7 @@ export function TradingChatAssistant() {
               ))
             ) : (
               <div className="flex min-h-full flex-col justify-center py-8">
-                <Sparkles className="mb-3 h-5 w-5 text-primary" />
-                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Review the lab from here
-                </h3>
-                <p className="mt-1 text-[13px] leading-5 text-slate-500 dark:text-slate-400">
-                  Ask for a record, update a field, adjust stock, or prepare a report.
-                </p>
-                <div className="mt-5 border-y border-slate-200 dark:border-slate-800">
+                <div className="divide-y rounded-md border border-border">
                   {compactSuggestions.map((suggestion) => (
                     <button
                       key={suggestion}
@@ -181,16 +175,10 @@ export function TradingChatAssistant() {
         onClick={() => setOpen((current) => !current)}
         aria-label={open ? 'Close assistant' : 'Open assistant'}
         aria-expanded={open}
-        className={`fixed bottom-5 right-5 grid h-11 w-11 place-items-center rounded-full text-white shadow-xl shadow-slate-950/30 transition-transform hover:scale-105 ${
-          open
-            ? 'z-[89] bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600'
-            : 'z-[90] bg-primary hover:bg-primary/90'
-        }`}
+        title={open ? 'Close assistant' : 'Open assistant'}
+        className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-primary hover:bg-accent"
       >
-        {open ? <X className="h-5 w-5" /> : <MessageSquare className="h-5 w-5" />}
-        {!open ? (
-          <span className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 dark:border-slate-950" />
-        ) : null}
+        {open ? <X className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
       </button>
     </>
   );

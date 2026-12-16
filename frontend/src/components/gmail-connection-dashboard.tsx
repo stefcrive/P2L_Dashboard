@@ -133,7 +133,6 @@ export function GmailConnectionDashboard() {
   return (
     <div className="space-y-3">
       <PageHeader
-        eyebrow="Agent integration"
         title="Agent email"
         actions={
           <StatusPill tone={connected ? 'success' : configured ? 'warning' : 'neutral'}>

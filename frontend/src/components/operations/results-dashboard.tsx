@@ -44,6 +44,7 @@ import {
   StatusPill,
   Toolbar,
 } from '@/components/dashboard/primitives';
+import { InlineHelp } from '@/components/dashboard/inline-help';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -370,15 +371,10 @@ function FilterTable({
 
   return (
     <div className="min-w-0 overflow-hidden rounded-md border bg-background">
-      <div className="flex min-h-8 items-center justify-between gap-2 border-b bg-slate-50 px-2 py-1 dark:bg-slate-900">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <h3 className="truncate text-xs font-semibold">{label}</h3>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {value.length
-              ? `${value.length} included`
-              : `${options.length} available`}
-          </p>
-        </div>
+      <div className="flex h-8 items-center gap-1 border-b px-2">
+        <h3 className="truncate text-xs font-semibold">{label}</h3>
+        <span className="ml-auto text-[11px] text-muted-foreground">{value.length ? `${value.length}/` : ''}{matchingOptions.length.toLocaleString()}</span>
+        {matchingOptions.length > visibleOptions.length && <InlineHelp label={`More ${label} options`}>Showing the first 80 of {matchingOptions.length.toLocaleString()}. Search to narrow the list.</InlineHelp>}
         {value.length ? (
           <Button
             type="button"
@@ -391,27 +387,28 @@ function FilterTable({
           </Button>
         ) : null}
       </div>
-      <div className="relative border-b p-1.5">
+      <div className="relative border-b p-1">
         <Search
           className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
           aria-hidden="true"
         />
         <Input
           id={id}
+          aria-label={`Find ${label.toLowerCase()}`}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={`Find ${label.toLocaleLowerCase()}…`}
-          className="h-8 pl-8 text-xs"
+          className="h-7 pl-8 text-xs"
         />
       </div>
-      <div className="h-28 overflow-y-auto" aria-busy={loading}>
+      <div className="max-h-32 overflow-y-auto" aria-busy={loading}>
         {loading ? (
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">
             Loading options…
           </p>
         ) : visibleOptions.length ? (
           <table className="w-full table-fixed text-xs">
-            <colgroup><col className="w-8" /><col /><col className="w-12" /></colgroup>
+            <colgroup><col className="w-7" /><col /><col className="w-11" /></colgroup>
             <thead className="sticky top-0 z-10 bg-background shadow-[0_1px_0_hsl(var(--border))]">
               <tr>
                 <th className="px-2 py-1 text-left font-medium text-muted-foreground">
@@ -446,7 +443,7 @@ function FilterTable({
                           )
                         }
                         aria-label={`${selected ? 'Exclude' : 'Include'} ${option.label}`}
-                        className="h-4 w-4 accent-blue-600"
+                        className="h-3.5 w-3.5 accent-primary"
                       />
                     </td>
                     <td
@@ -471,12 +468,6 @@ function FilterTable({
           </p>
         )}
       </div>
-      {matchingOptions.length > visibleOptions.length ? (
-        <p className="border-t px-3 py-2 text-[11px] text-muted-foreground">
-          Showing 80 of {matchingOptions.length}. Use search to narrow the
-          table.
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -651,10 +642,9 @@ function sampledAxisEntries(labels: Map<number, string>, maximum = 18) {
   const entries = Array.from(labels.entries()).sort(
     ([first], [second]) => first - second
   );
-  const step = Math.max(1, Math.ceil(entries.length / maximum));
-  return entries.filter(
-    (_, index) => index % step === 0 || index === entries.length - 1
-  );
+  if (entries.length <= maximum) return entries;
+  const step = (entries.length - 1) / (maximum - 1);
+  return Array.from({ length: maximum }, (_, index) => entries[Math.round(index * step)]);
 }
 
 function sharedXAxisDomain(labels: Map<number, string>): [number, number] {
@@ -714,7 +704,7 @@ function ChartLegend({
 }) {
   return (
     <details className="group min-w-0 rounded-md border bg-card xl:col-span-2">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-panel py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-panel py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <span>Chart legend</span>
         <span className="flex items-center gap-2">
           <span className="text-xs font-normal text-muted-foreground">
@@ -1471,6 +1461,8 @@ export function ResultsDashboard() {
   const sourceDocumentLinkHandled = useRef(false);
   const [linkedSourceDocumentId, setLinkedSourceDocumentId] = useState('');
   const [filters, setFilters] = useState<SearchFilters>(emptyFilters);
+  const [showImport, setShowImport] = useState(false);
+  const [showFilters, setShowFilters] = useState(true);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [status, setStatus] = useState('');
@@ -1897,11 +1889,24 @@ export function ResultsDashboard() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  const correctedToggle = (
+    <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+      <input
+        type="checkbox"
+        checked={corrected}
+        onChange={(event) => setCorrected(event.target.checked)}
+        className="h-3.5 w-3.5 accent-blue-600"
+      />
+      Use corrected values
+    </label>
+  );
+
   return (
     <div className="space-y-workspace">
       <PageHeader
-        title="Results register"
+        title="Results"
         actions={
+          <>
           <Button
             variant="outline"
             onClick={() => syncMutation.mutate()}
@@ -1912,13 +1917,15 @@ export function ResultsDashboard() {
             />
             {process.env.NEXT_PUBLIC_HOSTED === '1' ? 'Process saved workbooks' : 'Process Results folder'}
           </Button>
+          <Button aria-expanded={showImport} onClick={() => setShowImport(open => !open)}>
+            <Upload className="mr-1.5 h-3.5 w-3.5" />Import workbook
+          </Button>
+          </>
         }
       />
 
-      <details className="rounded-md border bg-card">
-        <summary className="cursor-pointer px-panel py-2 text-xs font-medium">Import result workbook</summary>
-      <Toolbar className="space-y-2 rounded-none border-0 border-t">
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
+      <Toolbar className={showImport ? undefined : "hidden"}>
+        <div className="grid items-center gap-1.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
           <Input
             key={fileInputKey}
             type="file"
@@ -1936,20 +1943,10 @@ export function ResultsDashboard() {
               ? 'Parsing workbook…'
               : 'Upload and import'}
           </Button>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span>
-            The filename is used to match or create the client; the original
-            workbook is retained as a result document.
-          </span>
-          {status ? (
-            <span aria-live="polite" className="font-medium text-foreground">
-              {status}
-            </span>
-          ) : null}
+          <InlineHelp label="About workbook imports">The file name identifies the client. Imports can create a new client and keep the original workbook as a result document.</InlineHelp>
         </div>
       </Toolbar>
-      </details>
+      {status && <div role="status" className="text-xs">{status}</div>}
 
       {data?.warnings?.map((warning) => (
         <p
@@ -1974,14 +1971,15 @@ export function ResultsDashboard() {
       ) : (
           <div className="grid items-start gap-workspace xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
             <SectionPanel
-              title="Filter workspace"
+              title="Filters"
+              bodyClassName={showFilters ? "p-2" : "hidden"}
               className="xl:col-span-2"
-              description="Every available value stays visible. Check rows to include them; each selection narrows the neighboring tables."
+              description="Select values to filter measurements and plot a chart. Search within each column to find more options."
               actions={
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                     <span title={`${data?.summary.files??0} files · ${data?.summary.clients??0} clients · ${data?.summary.species??0} species`}>
-                    {measurements.length.toLocaleString()} / {(data?.measurementCount ?? 0).toLocaleString()} matches loaded
+                    {measurements.length.toLocaleString()} / {(data?.measurementCount ?? 0).toLocaleString()} loaded
                     </span>
                   </span>
                   {resultsQuery.hasNextPage && <Button size="sm" variant="outline" title="Add the next measurements to the chart and table" disabled={resultsQuery.isFetching} onClick={()=>void resultsQuery.fetchNextPage()}>{resultsQuery.isFetchingNextPage?'Loading…':'Load more'}</Button>}
@@ -1995,10 +1993,13 @@ export function ResultsDashboard() {
                     <FilterX className="mr-1.5 h-3.5 w-3.5" />
                     Clear filters
                   </Button>
+                  <Button size="sm" variant="ghost" aria-expanded={showFilters} aria-label={showFilters ? 'Collapse filters' : 'Expand filters'} onClick={() => setShowFilters(value => !value)}>
+                    <ChevronDown className={cn('h-4 w-4', showFilters && 'rotate-180')} />
+                  </Button>
                 </div>
               }
             >
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid grid-cols-[repeat(5,minmax(176px,1fr))] items-start gap-1.5 overflow-x-auto">
                 <FilterTable
                   id="result-client-filter"
                   label="Client"
@@ -2074,6 +2075,7 @@ export function ResultsDashboard() {
 
             </SectionPanel>
 
+            {hasChartSelection && <>
             <ChartLegend
               groups={hasChartSelection ? chartGroups : []}
               settings={seriesSettings}
@@ -2153,15 +2155,7 @@ export function ResultsDashboard() {
                       δ18O
                     </Button>
                   </div>
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={corrected}
-                      onChange={(event) => setCorrected(event.target.checked)}
-                      className="h-3.5 w-3.5 accent-blue-600"
-                    />
-                    Use corrected values
-                  </label>
+                  {correctedToggle}
                   <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <input
                       type="checkbox"
@@ -2254,7 +2248,6 @@ export function ResultsDashboard() {
                   </button>
                   {plotSeriesExpanded ? (
                     <div id="plot-series-settings" className="border-t">
-                      <p className="px-2 py-1 text-[11px] text-muted-foreground">Configure included series and shared or secondary axes.</p>
                       <SeriesConfigurationTable
                         groups={hasChartSelection ? chartGroups : []}
                         settings={seriesSettings}
@@ -2264,7 +2257,6 @@ export function ResultsDashboard() {
                   ) : null}
                 </div>
                 <div className="min-w-0 overflow-hidden rounded-md border bg-slate-50/40 dark:bg-slate-950/20">
-                  {hasChartSelection ? (
                   <ResizableChartViewport>
                     {(height, width, dark) =>
                       chartLibrary === 'plotly' ? (
@@ -2311,15 +2303,15 @@ export function ResultsDashboard() {
                       )
                     }
                   </ResizableChartViewport>
-                  ) : (
-                    <EmptyState title="Choose data to plot" description="Select one or more items in the filter tables to plot measurements." />
-                  )}
                 </div>
               </div>
             </SectionPanel>
+            </>}
             <SectionPanel
+              className={!hasChartSelection ? "xl:col-span-2" : undefined}
               title="Measurement results"
-              actions={measurements.length ? <div className="flex items-center gap-2 text-xs tabular-nums">
+              actions={measurements.length ? <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                {!hasChartSelection && correctedToggle}
                 <span>{firstRow+1}–{lastRow} of {data?.measurementCount}</span>
                 <Button size="sm" variant="outline" disabled={!pageIndex || resultsQuery.isFetching} onClick={()=>setTablePage(pageIndex-1)}>Previous</Button>
                 <Button size="sm" variant="outline" disabled={resultsQuery.isFetching || lastRow>=(data?.measurementCount??0)} onClick={()=>void showNextPage()}>Next</Button>
@@ -2373,9 +2365,10 @@ export function ResultsDashboard() {
                                   href={`/api/client-manager/documents/${file.source_document.id}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex max-w-64 items-center gap-1 truncate text-xs font-medium text-primary hover:underline"
+                                  className="inline-flex max-w-64 items-center gap-1 text-xs font-medium text-primary hover:underline"
+                                  title={file.source_document.file_name}
                                 >
-                                  {file.source_document.file_name}
+                                  <span className="truncate">{file.source_document.file_name}</span>
                                   <Download className="h-3 w-3 shrink-0" />
                                 </a>
                               ) : (
@@ -2400,7 +2393,8 @@ export function ResultsDashboard() {
             </SectionPanel>
 
             <SectionPanel
-              title="Result files"
+              id="workbooks"
+              title={`Result files (${filteredResultFiles.length})`}
               className="xl:col-span-2"
               description={`${filteredResultFiles.length} of ${resultFiles.length} parsed workbooks match the active search.`}
               bodyClassName="p-0"
@@ -2413,10 +2407,13 @@ export function ResultsDashboard() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>File</TableHead>
+                      <TableHead className="text-right">Size</TableHead>
                       <TableHead>Client</TableHead>
                       <TableHead>Analysis series</TableHead>
                       <TableHead>Date</TableHead>
                       <TableHead className="text-right">Records</TableHead>
+                      <TableHead className="text-right">IDs</TableHead>
+                      <TableHead className="text-right">Species</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead className="sticky right-0 z-20 border-l bg-slate-50 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.5)] dark:bg-slate-900">
                         Actions
@@ -2427,21 +2424,14 @@ export function ResultsDashboard() {
                     {filteredResultFiles.map((file) => (
                       <TableRow key={file.id} className="group">
                         <TableCell>
-                          <div className="flex items-start gap-2">
-                            <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
-                            <div className="min-w-0">
-                              <p className="max-w-[420px] truncate font-medium">
-                                {file.source_document?.file_name ??
-                                  file.analysis_series}
-                              </p>
-                              <p className="text-[11px] text-muted-foreground">
-                                {formatFileSize(
-                                  file.source_document?.file_size_bytes ?? 0
-                                )}
-                              </p>
-                            </div>
+                          <div className="flex items-center gap-1.5">
+                            <FileSpreadsheet className="h-4 w-4 shrink-0 text-success" />
+                            <span className="max-w-60 truncate font-medium" title={file.source_document?.file_name ?? file.analysis_series}>
+                              {file.source_document?.file_name ?? file.analysis_series}
+                            </span>
                           </div>
                         </TableCell>
+                        <TableCell className="text-right">{formatFileSize(file.source_document?.file_size_bytes ?? 0)}</TableCell>
                         <TableCell>
                           {file.client?.name ?? 'Unknown client'}
                         </TableCell>
@@ -2451,11 +2441,9 @@ export function ResultsDashboard() {
                         </TableCell>
                         <TableCell className="text-right font-mono tabular-nums">
                           {file.row_count.toLocaleString()}
-                          <p className="text-[11px] text-muted-foreground">
-                            {file.identifier_1_count} IDs · {file.species_count}{' '}
-                            species
-                          </p>
                         </TableCell>
+                        <TableCell className="text-right">{file.identifier_1_count}</TableCell>
+                        <TableCell className="text-right">{file.species_count}</TableCell>
                         <TableCell>
                           <StatusPill
                             tone={

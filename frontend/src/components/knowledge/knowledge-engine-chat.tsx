@@ -13,7 +13,6 @@ import {
   Menu,
   MessageSquareText,
   Plus,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -21,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ChatComposer } from '@/components/chat/chat-composer';
 import { ChatMessage } from '@/components/chat/chat-message';
-import { EmptyState } from '@/components/dashboard/primitives';
+import { InlineHelp } from '@/components/dashboard/inline-help';
 import {
   sendAssistantMessage,
   useAssistantChatStore,
@@ -43,11 +42,18 @@ function historyDate(value: string) {
 export function KnowledgeEngineChat({
   engines,
   onEnginesChanged,
+  labScope,
+  onLabScopeChange,
 }: {
   engines: Array<{ id: string; name: string; enabled: boolean }>;
   onEnginesChanged: () => void | Promise<void>;
+  labScope: boolean;
+  onLabScopeChange: (value: boolean) => void;
 }) {
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  useEffect(() => {
+    setHistoryOpen(window.matchMedia('(min-width: 1024px)').matches);
+  }, []);
   const [thinkingMode, setThinkingMode] = useState(false);
   const [activatingEngineId, setActivatingEngineId] = useState<string | null>(
     null
@@ -129,6 +135,7 @@ export function KnowledgeEngineChat({
   }, [conversation?.messages.length, pending, error]);
 
   function sendKnowledge(message: string, files: File[]) {
+    if (labScope) return sendAssistantMessage(message, conversation?.id, files);
     if (!selectedEngineIds.length) {
       if (conversation) {
         setError(
@@ -155,10 +162,7 @@ export function KnowledgeEngineChat({
   function changeThinkingMode(checked: boolean) {
     setThinkingMode(checked);
     try {
-      window.localStorage.setItem(
-        THINKING_MODE_STORAGE_KEY,
-        String(checked)
-      );
+      window.localStorage.setItem(THINKING_MODE_STORAGE_KEY, String(checked));
     } catch {
       // The control still works for this session when storage is unavailable.
     }
@@ -181,9 +185,9 @@ export function KnowledgeEngineChat({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true }),
       });
-      const payload = (await response.json().catch(() => null)) as
-        | { error?: string }
-        | null;
+      const payload = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
       if (!response.ok) {
         throw new Error(
           payload?.error ?? `Request failed with status ${response.status}.`
@@ -214,7 +218,7 @@ export function KnowledgeEngineChat({
         : `${selectedEngines.length} engines`;
 
   return (
-    <section className="relative flex h-[calc(100dvh-13rem)] min-h-[620px] overflow-hidden rounded-lg border bg-card">
+    <section className="relative flex h-[calc(100dvh-var(--app-header-height)-60px)] min-h-[340px] overflow-hidden rounded-lg border bg-card">
       {historyOpen ? (
         <button
           type="button"
@@ -224,11 +228,11 @@ export function KnowledgeEngineChat({
         />
       ) : null}
       <aside
-        className={`absolute inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r bg-slate-50 transition-transform dark:bg-slate-900 md:static md:z-auto ${
-          historyOpen ? 'translate-x-0' : '-translate-x-full md:hidden'
+        className={`absolute inset-y-0 left-0 z-40 flex w-56 shrink-0 flex-col border-r bg-slate-50 transition-transform dark:bg-slate-900 md:static md:z-auto ${
+          historyOpen ? 'translate-x-0' : 'hidden'
         }`}
       >
-        <div className="flex h-12 items-center justify-between border-b px-3">
+        <div className="flex h-11 items-center justify-between border-b px-3">
           <span className="flex items-center gap-2 text-xs font-semibold">
             <History className="h-3.5 w-3.5 text-muted-foreground" />
             Saved conversations
@@ -291,169 +295,197 @@ export function KnowledgeEngineChat({
 
       <div className="flex min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-12 shrink-0 items-center justify-between border-b px-3">
+          <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
             <button
               type="button"
+              aria-label="History"
+              aria-expanded={historyOpen}
               onClick={() => setHistoryOpen((value) => !value)}
               className="inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-semibold"
             >
               <Menu className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">History</span>
             </button>
-            <div className="flex min-w-0 items-center gap-2">
-              <label
-                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 transition-colors focus-within:ring-2 focus-within:ring-indigo-500/30 ${
-                  thinkingMode
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200'
-                    : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400'
-                }`}
-                title="Iterate between searching and reviewing evidence before answering"
-              >
-                <BrainCircuit className="h-3.5 w-3.5" />
-                <span className="hidden text-[11px] font-semibold uppercase tracking-[0.1em] lg:inline">
-                  Thinking
-                </span>
-                <Switch.Root
-                  checked={thinkingMode}
-                  onCheckedChange={changeThinkingMode}
-                  aria-label="Thinking mode"
-                  className="relative h-4 w-7 rounded-full bg-slate-300 outline-none transition-colors data-[state=checked]:bg-indigo-600 dark:bg-slate-700 dark:data-[state=checked]:bg-indigo-500"
-                >
-                  <Switch.Thumb className="block h-3 w-3 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-3.5" />
-                </Switch.Root>
-              </label>
-              <Popover.Root>
-                <Popover.Trigger asChild>
-                  <button
-                    type="button"
-                    className="inline-flex h-8 max-w-[min(48vw,320px)] items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-800 shadow-sm hover:border-sky-300 hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/30 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950"
-                    aria-label={`Choose knowledge engines. ${scopeLabel} selected.`}
+            <select
+              aria-label="Assistant scope"
+              value={labScope ? 'lab' : 'knowledge'}
+              onChange={(event) =>
+                onLabScopeChange(event.target.value === 'lab')
+              }
+              className="h-8 rounded-md border bg-card px-2 text-xs font-medium"
+            >
+              <option value="knowledge">Knowledge</option>
+              <option value="lab">Lab operations</option>
+            </select>
+            <InlineHelp label="About assistant scope">
+              Knowledge searches the selected engines. Lab operations uses
+              workspace records and tools. Both share the same conversation
+              history.
+            </InlineHelp>
+            <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5">
+              {!labScope && (
+                <>
+                  <label
+                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 transition-colors focus-within:ring-2 focus-within:ring-indigo-500/30 ${
+                      thinkingMode
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200'
+                        : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400'
+                    }`}
+                    title="Iterate between searching and reviewing evidence before answering"
                   >
-                    <Database className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden shrink-0 text-[11px] uppercase tracking-[0.12em] text-sky-600 dark:text-sky-400 sm:inline">
-                      Scope
+                    <BrainCircuit className="h-3.5 w-3.5" />
+                    <span className="hidden text-xs font-medium lg:inline">
+                      Thinking
                     </span>
-                    <span className="truncate">{scopeLabel}</span>
-                    <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-                  </button>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Content
-                    align="end"
-                    sideOffset={8}
-                    className="z-50 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl outline-none dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    <div className="border-b border-slate-200 px-3.5 py-3 dark:border-slate-800">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            Knowledge scope
-                          </h2>
-                          <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
-                            Choose the engines searched by new questions.
-                          </p>
-                        </div>
-                        {enabledEngines.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedEngineIds(
-                                enabledEngines.map((engine) => engine.id)
-                              )
-                            }
-                            className="shrink-0 text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-300"
-                          >
-                            Select all
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="max-h-72 overflow-y-auto p-1.5">
-                      {engines.length ? (
-                        engines.map((engine) => {
-                          const checked = selectedEngineIds.includes(engine.id);
-                          const protectsLastSelection =
-                            engine.enabled &&
-                            checked &&
-                            selectedEngineIds.length === 1;
-                          if (!engine.enabled) {
-                            const activating = activatingEngineId === engine.id;
-                            return (
-                              <button
-                                key={engine.id}
-                                type="button"
-                                disabled={Boolean(activatingEngineId)}
-                                onClick={() => void enableEngine(engine.id)}
-                                className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-700 disabled:cursor-wait disabled:opacity-60 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-slate-200"
-                              >
-                                <span className="grid h-4 w-4 shrink-0 place-items-center rounded border border-dashed border-slate-300 dark:border-slate-600">
-                                  {activating ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <Plus className="h-3 w-3" />
-                                  )}
-                                </span>
-                                <span className="min-w-0 flex-1 truncate font-medium">
-                                  {engine.name}
-                                </span>
-                                <span className="font-mono text-[9px] uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                                  Enable
-                                </span>
-                              </button>
-                            );
-                          }
-                          return (
-                            <label
-                              key={engine.id}
-                              className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-900"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={protectsLastSelection}
-                                onChange={() => toggleEngine(engine.id)}
-                                className="peer sr-only"
-                              />
-                              <span
-                                className={`grid h-4 w-4 shrink-0 place-items-center rounded border peer-focus-visible:ring-2 peer-focus-visible:ring-sky-500/40 ${
-                                  checked
-                                    ? 'border-sky-600 bg-sky-600 text-white'
-                                    : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-950'
-                                }`}
-                                aria-hidden="true"
-                              >
-                                {checked ? <Check className="h-3 w-3" /> : null}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate font-medium text-slate-700 dark:text-slate-200">
-                                {engine.name}
-                              </span>
-                            </label>
-                          );
-                        })
-                      ) : (
-                        <p className="px-2 py-5 text-center text-xs text-slate-500">
-                          No knowledge engines are configured.
-                        </p>
-                      )}
-                    </div>
-                    {scopeError ? (
-                      <p
-                        role="alert"
-                        className="border-t border-rose-200 bg-rose-50 px-3.5 py-2 text-[11px] text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                    <Switch.Root
+                      checked={thinkingMode}
+                      onCheckedChange={changeThinkingMode}
+                      aria-label="Thinking mode"
+                      className="relative h-4 w-7 rounded-full bg-slate-300 outline-none transition-colors data-[state=checked]:bg-indigo-600 dark:bg-slate-700 dark:data-[state=checked]:bg-indigo-500"
+                    >
+                      <Switch.Thumb className="block h-3 w-3 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-3.5" />
+                    </Switch.Root>
+                  </label>
+                  <Popover.Root>
+                    <Popover.Trigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex h-8 max-w-[min(48vw,320px)] items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-800 shadow-sm hover:border-sky-300 hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/30 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950"
+                        aria-label={`Choose knowledge engines. ${scopeLabel} selected.`}
                       >
-                        {scopeError}
-                      </p>
-                    ) : null}
-                    <div className="border-t border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-[9px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400">
-                      {selectedEngines.length} of {enabledEngines.length} active
-                      engines selected
-                    </div>
-                    <Popover.Arrow className="fill-slate-200 dark:fill-slate-700" />
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
+                        <Database className="h-3.5 w-3.5 shrink-0" />
+                        <span className="hidden shrink-0 text-[11px] text-sky-600 dark:text-sky-400 xl:inline">
+                          Scope
+                        </span>
+                        <span className="truncate">{scopeLabel}</span>
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                      </button>
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Content
+                        align="end"
+                        sideOffset={8}
+                        className="z-50 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl outline-none dark:border-slate-700 dark:bg-slate-950"
+                      >
+                        <div className="border-b border-slate-200 px-3.5 py-3 dark:border-slate-800">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                Knowledge scope
+                              </h2>
+                              <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                                Choose the engines searched by new questions.
+                              </p>
+                            </div>
+                            {enabledEngines.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedEngineIds(
+                                    enabledEngines.map((engine) => engine.id)
+                                  )
+                                }
+                                className="shrink-0 text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-300"
+                              >
+                                Select all
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="max-h-72 overflow-y-auto p-1.5">
+                          {engines.length ? (
+                            engines.map((engine) => {
+                              const checked = selectedEngineIds.includes(
+                                engine.id
+                              );
+                              const protectsLastSelection =
+                                engine.enabled &&
+                                checked &&
+                                selectedEngineIds.length === 1;
+                              if (!engine.enabled) {
+                                const activating =
+                                  activatingEngineId === engine.id;
+                                return (
+                                  <button
+                                    key={engine.id}
+                                    type="button"
+                                    disabled={Boolean(activatingEngineId)}
+                                    onClick={() => void enableEngine(engine.id)}
+                                    className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-700 disabled:cursor-wait disabled:opacity-60 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-slate-200"
+                                  >
+                                    <span className="grid h-4 w-4 shrink-0 place-items-center rounded border border-dashed border-slate-300 dark:border-slate-600">
+                                      {activating ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : (
+                                        <Plus className="h-3 w-3" />
+                                      )}
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate font-medium">
+                                      {engine.name}
+                                    </span>
+                                    <span className="font-mono text-[9px] uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                                      Enable
+                                    </span>
+                                  </button>
+                                );
+                              }
+                              return (
+                                <label
+                                  key={engine.id}
+                                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-900"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={protectsLastSelection}
+                                    onChange={() => toggleEngine(engine.id)}
+                                    className="peer sr-only"
+                                  />
+                                  <span
+                                    className={`grid h-4 w-4 shrink-0 place-items-center rounded border peer-focus-visible:ring-2 peer-focus-visible:ring-sky-500/40 ${
+                                      checked
+                                        ? 'border-sky-600 bg-sky-600 text-white'
+                                        : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-950'
+                                    }`}
+                                    aria-hidden="true"
+                                  >
+                                    {checked ? (
+                                      <Check className="h-3 w-3" />
+                                    ) : null}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate font-medium text-slate-700 dark:text-slate-200">
+                                    {engine.name}
+                                  </span>
+                                </label>
+                              );
+                            })
+                          ) : (
+                            <p className="px-2 py-5 text-center text-xs text-slate-500">
+                              No knowledge engines are configured.
+                            </p>
+                          )}
+                        </div>
+                        {scopeError ? (
+                          <p
+                            role="alert"
+                            className="border-t border-rose-200 bg-rose-50 px-3.5 py-2 text-[11px] text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                          >
+                            {scopeError}
+                          </p>
+                        ) : null}
+                        <div className="border-t border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-[9px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400">
+                          {selectedEngines.length} of {enabledEngines.length}{' '}
+                          active engines selected
+                        </div>
+                        <Popover.Arrow className="fill-slate-200 dark:fill-slate-700" />
+                      </Popover.Content>
+                    </Popover.Portal>
+                  </Popover.Root>
+                </>
+              )}
               <button
                 type="button"
+                aria-label="New chat"
                 onClick={() => createConversation()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-semibold text-primary-foreground sm:px-3"
               >
@@ -471,23 +503,21 @@ export function KnowledgeEngineChat({
                   ))}
                 </div>
               ) : (
-                <div className="m-auto w-full max-w-xl py-10 text-center">
-                  <Search className="mx-auto h-6 w-6 text-primary" />
-                  <h1 className="mt-4 font-display text-2xl font-semibold tracking-[-0.02em]">
-                    Ask your selected knowledge engines
-                  </h1>
-                  <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-muted-foreground">
-                    Responses are saved with the conversation and grounded in
-                    enabled sources. Turn on Thinking to search and review in
-                    multiple rounds before answering.
-                  </p>
-                  <div className="mt-6 divide-y overflow-hidden rounded-lg border text-left">
-                    {suggestions.map((suggestion) => (
+                <div className="mt-auto w-full py-3">
+                  <div className="divide-y overflow-hidden rounded-md border text-left">
+                    {(labScope
+                      ? [
+                          'Summarize items that need attention',
+                          'Which consumables are low on stock?',
+                          'What is scheduled for today?',
+                        ]
+                      : suggestions
+                    ).map((suggestion) => (
                       <button
                         key={suggestion}
                         type="button"
                         onClick={() => void sendKnowledge(suggestion, [])}
-                        className="block w-full px-4 py-3 text-xs hover:bg-muted"
+                        className="block w-full px-3 py-2 text-xs hover:bg-muted"
                       >
                         {suggestion}
                       </button>
@@ -497,9 +527,11 @@ export function KnowledgeEngineChat({
               )}
               {pending ? (
                 <p className="border-b py-5 text-sm text-muted-foreground">
-                  {pendingThinking
-                    ? 'Thinking: searching, reviewing, and following evidence leads…'
-                    : 'Retrieving and checking evidence…'}
+                  {labScope
+                    ? 'Reviewing lab records…'
+                    : pendingThinking
+                      ? 'Thinking: searching, reviewing, and following evidence leads…'
+                      : 'Retrieving and checking evidence…'}
                 </p>
               ) : null}
               {error ? (
@@ -554,28 +586,22 @@ export function KnowledgeEngineChat({
             <div className="mx-auto max-w-3xl">
               <ChatComposer
                 pending={pending}
-                initialValue="/knowledge "
-                placeholder="Ask the selected knowledge engines…"
+                placeholder={
+                  labScope ? 'Ask about the lab…' : 'Ask a question…'
+                }
                 onSend={sendKnowledge}
               />
             </div>
           </footer>
         </div>
 
-        <aside className="hidden w-[340px] shrink-0 border-l bg-slate-50/60 dark:bg-slate-900/30 xl:flex xl:flex-col">
-          <div className="border-b px-4 py-3">
-            <h2 className="font-display text-sm font-semibold">
-              Retrieved evidence
+        {latestEvidence.length > 0 && (
+          <aside className="hidden w-[300px] shrink-0 border-l bg-muted/30 xl:flex xl:flex-col">
+            <h2 className="border-b px-3 py-2 text-sm font-semibold">
+              Retrieved evidence ({latestEvidence.length})
             </h2>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {latestEvidence.length
-                ? `${latestEvidence.length} passages used by the latest answer`
-                : 'Evidence appears here'}
-            </p>
-          </div>
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-            {latestEvidence.length ? (
-              latestEvidence.map((item) => (
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+              {latestEvidence.map((item) => (
                 <article
                   key={item.chunkId}
                   className="overflow-hidden rounded-lg border bg-card"
@@ -635,15 +661,10 @@ export function KnowledgeEngineChat({
                     </p>
                   </div>
                 </article>
-              ))
-            ) : (
-              <EmptyState
-                title="Evidence appears here"
-                description="Ask a question to inspect every passage supplied to the answer."
-              />
-            )}
-          </div>
-        </aside>
+              ))}
+            </div>
+          </aside>
+        )}
       </div>
     </section>
   );

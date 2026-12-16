@@ -33,16 +33,16 @@ import {
   Search,
   Scissors,
   Trash2,
-  Users,
   X,
 } from 'lucide-react';
 
 import {
   PageHeader,
-  StatusPill,
 } from '@/components/dashboard/primitives';
+import { InlineHelp } from '@/components/dashboard/inline-help';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useLabEntries } from '@/lib/lab-book/entries';
 import { labBookEntryColorClass } from '@/lib/lab-book/entry-colors';
 import { queueRunDateBlockReason } from '@/lib/queue/reschedule';
 import {
@@ -224,7 +224,6 @@ const queueStatusLabels: Record<QueueStatus, string> = {
   completed: 'Completed',
 };
 
-const queueStages: QueueStatus[] = ['queued', 'analysing', 'completed'];
 
 const labEntryTypes: Array<{ value: LabEntryType; label: string }> = [
   { value: 'general', label: 'General note' },
@@ -320,14 +319,6 @@ function formatFileSize(value: number) {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function statusTone(status: QueueStatus | LabEntry['status']) {
-  if (status === 'completed') return 'success' as const;
-  if (['analysing', 'in_progress'].includes(status)) return 'primary' as const;
-  if (['queued', 'scheduled'].includes(status)) return 'warning' as const;
-  if (['cancelled', 'failed'].includes(status)) return 'danger' as const;
-  return 'neutral' as const;
 }
 
 function beginningOfCalendar(month: Date) {
@@ -650,14 +641,82 @@ function blankLabDraft() {
   };
 }
 
+function previewCalendarDrag(
+  interaction: CalendarDragInteraction,
+  target: Date,
+  clientX: number,
+  clientY: number
+) {
+  let previewStart = interaction.originalStart;
+  let previewEnd = interaction.originalEnd;
+  if (interaction.event.kind === 'queue' && interaction.mode === 'move') {
+    const duration = Math.max(
+      1,
+      countQueueWorkingDays(
+        queueDateForCalendarDay(interaction.originalStart),
+        queueDateForCalendarDay(interaction.originalEnd)
+      )
+    );
+    const offset = queueWorkingDayOffset(interaction.anchor, target);
+    previewStart = shiftQueueCalendarWorkingDays(interaction.originalStart, offset);
+    previewEnd = shiftQueueCalendarWorkingDays(previewStart, duration - 1);
+  } else if (interaction.event.kind === 'queue' && interaction.mode === 'resize-start') {
+    const workingTarget = isQueueCalendarWorkingDay(target)
+      ? target
+      : calendarDayForQueueDate(
+          nextQueueWorkingDay(queueDateForCalendarDay(target), true)
+        );
+    previewStart =
+      workingTarget > interaction.originalEnd ? interaction.originalEnd : workingTarget;
+  } else if (interaction.event.kind === 'queue') {
+    const workingTarget = isQueueCalendarWorkingDay(target)
+      ? target
+      : previousQueueCalendarWorkingDay(target, true);
+    const today = startOfDay(new Date());
+    const minimumEnd =
+      interaction.event.status === 'analysing' && interaction.originalStart <= today
+        ? isQueueCalendarWorkingDay(today)
+          ? today
+          : calendarDayForQueueDate(
+              nextQueueWorkingDay(queueDateForCalendarDay(today), true)
+            )
+        : interaction.originalStart;
+    previewEnd =
+      workingTarget < minimumEnd ? minimumEnd : workingTarget;
+  } else if (interaction.mode === 'move') {
+    const offset = daysBetween(interaction.anchor, target);
+    previewStart = addCalendarDays(interaction.originalStart, offset);
+    previewEnd = addCalendarDays(interaction.originalEnd, offset);
+  } else if (interaction.mode === 'resize-start') {
+    previewStart = target > interaction.originalEnd ? interaction.originalEnd : target;
+  } else {
+    previewEnd = target < interaction.originalStart ? interaction.originalStart : target;
+  }
+  const pointerDistance = Math.hypot(
+    clientX - interaction.originX,
+    clientY - interaction.originY
+  );
+  return {
+    ...interaction,
+    previewStart,
+    previewEnd,
+    hasMoved:
+      interaction.hasMoved ||
+      pointerDistance > 4 ||
+      !isSameDay(previewStart, interaction.originalStart) ||
+      !isSameDay(previewEnd, interaction.originalEnd),
+  };
+}
+
 export function QueueDashboard() {
   const queryClient = useQueryClient();
   const dragAnchorRef = useRef<Date | null>(null);
   const calendarDragRef = useRef<CalendarDragInteraction | null>(null);
   const calendarContextMenuRef = useRef<HTMLDivElement | null>(null);
   const suppressCalendarClickRef = useRef(false);
+  const [view, setView] = useState<'runs' | 'calendar'>('runs');
   const runwayScrollRef = useRef<HTMLDivElement | null>(null);
-  const nextQueueItemRef = useRef<HTMLElement | null>(null);
+  const nextQueueItemRef = useRef<HTMLTableRowElement | null>(null);
   const runwayAlignmentKeyRef = useRef('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'active' | 'all' | QueueStatus>('all');
@@ -706,11 +765,7 @@ export function QueueDashboard() {
     queryFn: () => fetchResource<Asset>('assets'),
     retry: false,
   });
-  const labBookQuery = useQuery({
-    queryKey: ['operations', 'lab-book'],
-    queryFn: () => fetchResource<LabEntry>('lab-book'),
-    retry: false,
-  });
+  const labBookQuery = useLabEntries();
 
   const invalidateSchedule = async () => {
     await Promise.all([
@@ -1171,6 +1226,7 @@ export function QueueDashboard() {
   }, [queue]);
 
   useEffect(() => {
+    if (view !== 'runs') { runwayAlignmentKeyRef.current = ''; return; }
     const alignmentKey = `${calendarView}:${statusFilter}:${search}:${nextFutureRunwayId ?? ''}`;
     if (
       runwayAlignmentKeyRef.current === alignmentKey ||
@@ -1189,7 +1245,7 @@ export function QueueDashboard() {
         runwayAlignmentKeyRef.current = alignmentKey;
         container.scrollTop = Math.max(
           0,
-          target.offsetTop - 8
+          target.offsetTop - 32
         );
       });
     });
@@ -1197,7 +1253,7 @@ export function QueueDashboard() {
       window.cancelAnimationFrame(firstFrame);
       if (secondFrame) window.cancelAnimationFrame(secondFrame);
     };
-  }, [calendarView, nextFutureRunwayId, queueQuery.isPending, search, statusFilter]);
+  }, [view, calendarView, nextFutureRunwayId, queueQuery.isPending, search, statusFilter]);
 
   const calendarEvents = useMemo<CalendarEvent[]>(() => {
     const queueEvents: CalendarEvent[] = queue.flatMap((item) => {
@@ -1587,79 +1643,12 @@ export function QueueDashboard() {
     });
   }
 
-  function setCalendarDragInteraction(
+  const setCalendarDragInteraction = useCallback((
     interaction: CalendarDragInteraction | null
-  ) {
+  ) => {
     calendarDragRef.current = interaction;
     setCalendarDrag(interaction);
-  }
-
-  function previewCalendarDrag(
-    interaction: CalendarDragInteraction,
-    target: Date,
-    clientX: number,
-    clientY: number
-  ) {
-    let previewStart = interaction.originalStart;
-    let previewEnd = interaction.originalEnd;
-    if (interaction.event.kind === 'queue' && interaction.mode === 'move') {
-      const duration = Math.max(
-        1,
-        countQueueWorkingDays(
-          queueDateForCalendarDay(interaction.originalStart),
-          queueDateForCalendarDay(interaction.originalEnd)
-        )
-      );
-      const offset = queueWorkingDayOffset(interaction.anchor, target);
-      previewStart = shiftQueueCalendarWorkingDays(interaction.originalStart, offset);
-      previewEnd = shiftQueueCalendarWorkingDays(previewStart, duration - 1);
-    } else if (interaction.event.kind === 'queue' && interaction.mode === 'resize-start') {
-      const workingTarget = isQueueCalendarWorkingDay(target)
-        ? target
-        : calendarDayForQueueDate(
-            nextQueueWorkingDay(queueDateForCalendarDay(target), true)
-          );
-      previewStart =
-        workingTarget > interaction.originalEnd ? interaction.originalEnd : workingTarget;
-    } else if (interaction.event.kind === 'queue') {
-      const workingTarget = isQueueCalendarWorkingDay(target)
-        ? target
-        : previousQueueCalendarWorkingDay(target, true);
-      const today = startOfDay(new Date());
-      const minimumEnd =
-        interaction.event.status === 'analysing' && interaction.originalStart <= today
-          ? isQueueCalendarWorkingDay(today)
-            ? today
-            : calendarDayForQueueDate(
-                nextQueueWorkingDay(queueDateForCalendarDay(today), true)
-              )
-          : interaction.originalStart;
-      previewEnd =
-        workingTarget < minimumEnd ? minimumEnd : workingTarget;
-    } else if (interaction.mode === 'move') {
-      const offset = daysBetween(interaction.anchor, target);
-      previewStart = addCalendarDays(interaction.originalStart, offset);
-      previewEnd = addCalendarDays(interaction.originalEnd, offset);
-    } else if (interaction.mode === 'resize-start') {
-      previewStart = target > interaction.originalEnd ? interaction.originalEnd : target;
-    } else {
-      previewEnd = target < interaction.originalStart ? interaction.originalStart : target;
-    }
-    const pointerDistance = Math.hypot(
-      clientX - interaction.originX,
-      clientY - interaction.originY
-    );
-    return {
-      ...interaction,
-      previewStart,
-      previewEnd,
-      hasMoved:
-        interaction.hasMoved ||
-        pointerDistance > 4 ||
-        !isSameDay(previewStart, interaction.originalStart) ||
-        !isSameDay(previewEnd, interaction.originalEnd),
-    };
-  }
+  }, []);
 
   function showCalendarEventHover(
     item: CalendarEvent,
@@ -1727,74 +1716,76 @@ export function QueueDashboard() {
     });
   }
 
-  function updateCalendarEventDrag(
-    pointerId: number,
-    clientX: number,
-    clientY: number
-  ) {
-    const interaction = calendarDragRef.current;
-    if (!interaction || pointerId !== interaction.pointerId) return;
-    const target = calendarDateFromPoint(clientX, clientY);
-    if (!target) return;
-    setCalendarDragInteraction(
-      previewCalendarDrag(
-        interaction,
-        target,
-        clientX,
-        clientY
-      )
-    );
-  }
+  const draggingCalendarEvent = !!calendarDrag;
+  const saveCalendarDates = calendarDateMutation.mutate;
+  useEffect(() => {
+    if (!draggingCalendarEvent) return;
 
-  function finishCalendarEventDrag(
-    pointerId: number,
-    clientX: number,
-    clientY: number
-  ) {
-    const interaction = calendarDragRef.current;
-    if (!interaction || pointerId !== interaction.pointerId) return;
-    const target = calendarDateFromPoint(clientX, clientY);
-    const finalInteraction = target
-      ? previewCalendarDrag(
+    function updateCalendarEventDrag(
+      pointerId: number,
+      clientX: number,
+      clientY: number
+    ) {
+      const interaction = calendarDragRef.current;
+      if (!interaction || pointerId !== interaction.pointerId) return;
+      const target = calendarDateFromPoint(clientX, clientY);
+      if (!target) return;
+      setCalendarDragInteraction(
+        previewCalendarDrag(
           interaction,
           target,
           clientX,
           clientY
         )
-      : interaction;
-    setCalendarDragInteraction(null);
-    if (!finalInteraction.hasMoved) return;
-    suppressCalendarClickRef.current = true;
-    window.setTimeout(() => {
-      suppressCalendarClickRef.current = false;
-    }, 0);
-    if (
-      isSameDay(finalInteraction.previewStart, finalInteraction.originalStart) &&
-      isSameDay(finalInteraction.previewEnd, finalInteraction.originalEnd)
+      );
+    }
+
+    function finishCalendarEventDrag(
+      pointerId: number,
+      clientX: number,
+      clientY: number
     ) {
-      return;
+      const interaction = calendarDragRef.current;
+      if (!interaction || pointerId !== interaction.pointerId) return;
+      const target = calendarDateFromPoint(clientX, clientY);
+      const finalInteraction = target
+        ? previewCalendarDrag(
+            interaction,
+            target,
+            clientX,
+            clientY
+          )
+        : interaction;
+      setCalendarDragInteraction(null);
+      if (!finalInteraction.hasMoved) return;
+      suppressCalendarClickRef.current = true;
+      window.setTimeout(() => {
+        suppressCalendarClickRef.current = false;
+      }, 0);
+      if (
+        isSameDay(finalInteraction.previewStart, finalInteraction.originalStart) &&
+        isSameDay(finalInteraction.previewEnd, finalInteraction.originalEnd)
+      ) {
+        return;
+      }
+      saveCalendarDates({
+        event: finalInteraction.event,
+        start: finalInteraction.previewStart,
+        end: finalInteraction.previewEnd,
+      });
     }
-    calendarDateMutation.mutate({
-      event: finalInteraction.event,
-      start: finalInteraction.previewStart,
-      end: finalInteraction.previewEnd,
-    });
-  }
 
-  function cancelCalendarEventDrag(pointerId?: number) {
-    const interaction = calendarDragRef.current;
-    if (!interaction || (pointerId !== undefined && pointerId !== interaction.pointerId)) {
-      return;
+    function cancelCalendarEventDrag(pointerId?: number) {
+      const interaction = calendarDragRef.current;
+      if (!interaction || (pointerId !== undefined && pointerId !== interaction.pointerId)) {
+        return;
+      }
+      setCalendarDragInteraction(null);
+      suppressCalendarClickRef.current = interaction.hasMoved;
+      window.setTimeout(() => {
+        suppressCalendarClickRef.current = false;
+      }, 0);
     }
-    setCalendarDragInteraction(null);
-    suppressCalendarClickRef.current = interaction.hasMoved;
-    window.setTimeout(() => {
-      suppressCalendarClickRef.current = false;
-    }, 0);
-  }
-
-  useEffect(() => {
-    if (!calendarDrag) return;
 
     const handlePointerMove = (event: PointerEvent) => {
       if (event.pointerId !== calendarDragRef.current?.pointerId) return;
@@ -1824,7 +1815,7 @@ export function QueueDashboard() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [calendarDrag?.event.id, calendarDrag?.pointerId]);
+  }, [draggingCalendarEvent, saveCalendarDates, setCalendarDragInteraction]);
 
   useEffect(() => {
     if (!calendarContextMenu) return;
@@ -1903,27 +1894,43 @@ export function QueueDashboard() {
 
   return (
     <div className="space-y-workspace">
-      <PageHeader
-        eyebrow="Laboratory operations / live schedule"
-        title="Sample queue"
-        actions={
-          <>
-            <Button
+      <PageHeader title="Sample queue" actions={
+        <>
+          <Button variant="outline" size="icon" aria-label="Refresh queue" title="Refresh queue"
+            onClick={() => void invalidateSchedule()} disabled={queueQuery.isFetching}>
+            <RefreshCw className={cn('h-3.5 w-3.5', queueQuery.isFetching && 'animate-spin')} />
+          </Button>
+          <Button
+              type="button"
               variant="outline"
-              onClick={() => void invalidateSchedule()}
-              disabled={queueQuery.isFetching}
+              onClick={() => planQueueMutation.mutate()}
+              disabled={
+                planQueueMutation.isPending ||
+                reorderQueueMutation.isPending ||
+                !hasPlannableFutureRuns
+              }
+              title="Recalculate future runs only, skipping instrument conflicts, weekends, and lab holidays"
             >
-              <RefreshCw
-                className={cn('mr-2 h-3.5 w-3.5', queueQuery.isFetching && 'animate-spin')}
-              />
-              Refresh
+              {planQueueMutation.isPending ? (
+                <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CalendarDays className="mr-2 h-3.5 w-3.5" />
+              )}
+              Plan on calendar
             </Button>
-            <Button onClick={openNewQueue}>
-              <Plus className="mr-2 h-4 w-4" /> Check in samples
-            </Button>
-          </>
-        }
-      />
+
+          <Button onClick={openNewQueue}><Plus className="mr-1.5 h-4 w-4" />Check in samples</Button>
+        </>
+      }>
+        <div className="flex gap-0.5 rounded-md border bg-card p-0.5" role="group" aria-label="Queue view">
+          <Button variant={view === 'runs' ? 'secondary' : 'ghost'} size="sm" aria-pressed={view === 'runs'} onClick={() => setView('runs')}>
+            <ListFilter className="mr-1.5 h-3.5 w-3.5" />Runs
+          </Button>
+          <Button variant={view === 'calendar' ? 'secondary' : 'ghost'} size="sm" aria-pressed={view === 'calendar'} onClick={() => setView('calendar')}>
+            <CalendarDays className="mr-1.5 h-3.5 w-3.5" />Calendar
+          </Button>
+        </div>
+      </PageHeader>
 
       {message ? (
         <div
@@ -1943,42 +1950,10 @@ export function QueueDashboard() {
         </div>
       ) : null}
 
-      <div className="grid gap-workspace xl:grid-cols-[minmax(360px,0.8fr)_minmax(0,1.8fr)]">
-        <section
-          className={cn(
-            'overflow-hidden rounded-lg border bg-card shadow-sm',
-            calendarView === 'year' && 'xl:flex xl:min-h-0 xl:flex-col'
-          )}
-        >
-          <div className="border-b p-panel">
-            <div className="flex items-center gap-2">
-              <ListFilter className="h-4 w-4 text-primary" />
-              <h2 className="font-display text-base font-semibold">Queue runway</h2>
-              <span className="ml-auto font-mono text-[11px] text-muted-foreground">
-                {filteredQueue.length} batches · {runwayRows.length} runs
-              </span>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="mt-3 w-full"
-              onClick={() => planQueueMutation.mutate()}
-              disabled={
-                planQueueMutation.isPending ||
-                reorderQueueMutation.isPending ||
-                !hasPlannableFutureRuns
-              }
-              title="Recalculate future runs only, skipping instrument conflicts, weekends, and lab holidays"
-            >
-              {planQueueMutation.isPending ? (
-                <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CalendarDays className="mr-2 h-3.5 w-3.5" />
-              )}
-              Plan on calendar
-            </Button>
-            <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_132px] xl:grid-cols-1 min-[1750px]:grid-cols-[1fr_132px]">
+      {view === 'runs' ? (
+        <section className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex flex-wrap items-center gap-2 border-b p-2">
+            <div className="grid min-w-0 flex-1 basis-[340px] grid-cols-[minmax(0,1fr)_120px] gap-1.5 sm:max-w-xl">
               <label className="relative">
                 <span className="sr-only">Search queue</span>
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -1998,7 +1973,7 @@ export function QueueDashboard() {
                 aria-label="Filter queue status"
               >
                 <option value="active">Active queue</option>
-                <option value="all">All runway · past + future</option>
+                <option value="all">All runs</option>
                 {Object.entries(queueStatusLabels).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -2006,12 +1981,12 @@ export function QueueDashboard() {
                 ))}
               </select>
             </div>
-            <p className="mt-2 flex items-center gap-1.5 font-mono text-[9px] text-muted-foreground">
-              <GripVertical className="h-3 w-3" />
-              {canReorderQueue
-                ? 'Drag any run to reorder · split runs can be interleaved'
-                : 'Show all runway items and clear search to reorder runs'}
-            </p>
+            <div className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+              {filteredQueue.length} batches · {runwayRows.length} runs
+              <InlineHelp label="Reorder runs">
+                {canReorderQueue ? 'Drag a run by its number or use the up and down keys to reorder it. Split runs can be interleaved.' : 'Select All runs and clear the search to reorder runs.'}
+              </InlineHelp>
+            </div>
           </div>
 
           {queueQuery.isPending ? (
@@ -2025,221 +2000,113 @@ export function QueueDashboard() {
               The sample queue could not be loaded.
             </div>
           ) : runwayRows.length ? (
-            <div
-              ref={runwayScrollRef}
-              className={cn(
-                'relative overflow-y-auto px-3 py-2',
-                calendarView === 'year'
-                  ? 'max-h-[720px] xl:h-0 xl:max-h-none xl:min-h-0 xl:flex-1'
-                  : 'max-h-[720px]'
-              )}
-            >
-              {runwayRows.map((row, index) => {
-                const { item, segment, runNumber, runCount } = row;
-                const stage = queueStages.indexOf(item.status);
-                const expectedWorkingDays = countQueueWorkingDays(
-                  new Date(segment.start_at),
-                  new Date(segment.end_at)
-                );
-                const isPast =
-                  startOfDay(new Date(segment.end_at)) < startOfDay(new Date());
-                const isNextFuture = row.id === nextFutureRunwayId;
-                return (
-                  <article
-                    key={row.id}
-                    data-runway-id={row.id}
-                    ref={isNextFuture ? nextQueueItemRef : undefined}
-                    className={cn(
-                      'relative flex gap-2 rounded-lg pb-1.5 transition-[opacity,background-color,box-shadow]',
-                      isPast && 'opacity-70 grayscale-[0.2]',
-                      isNextFuture &&
-                        'bg-blue-50/70 shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.22)] dark:bg-blue-950/20',
-                      draggedQueueId === row.id && 'opacity-40',
-                      dragOverQueueId === row.id &&
-                        draggedQueueId !== row.id &&
-                        'bg-blue-50 shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] dark:bg-blue-950/30'
-                    )}
-                  >
-                    <div className="relative flex w-7 shrink-0 justify-center">
-                      {index < runwayRows.length - 1 ? (
-                        <span className="absolute bottom-[-8px] top-6 w-px bg-blue-200 dark:bg-blue-900" />
-                      ) : null}
-                      <button
-                        type="button"
-                        onPointerDown={(event) => {
-                          if (!canReorderQueue || event.button !== 0) return;
-                          event.preventDefault();
-                          setDraggedQueueId(row.id);
-                          setDragOverQueueId(row.id);
-                        }}
-                        onKeyDown={(event) => {
-                          if (!canReorderQueue) return;
-                          if (event.key === 'ArrowUp') {
-                            event.preventDefault();
-                            moveQueueItem(row.id, -1);
-                          }
-                          if (event.key === 'ArrowDown') {
-                            event.preventDefault();
-                            moveQueueItem(row.id, 1);
-                          }
-                        }}
-                        aria-label={`Reorder ${item.queue_code}, run ${runNumber} of ${runCount}, position ${index + 1}`}
-                        title={
-                          canReorderQueue
-                            ? 'Drag to reorder, or use the up and down arrow keys'
-                            : 'Clear search and show all runway items to reorder'
-                        }
-                        className={cn(
-                          'relative mt-4 grid h-6 w-6 place-items-center rounded-full border-2 bg-card font-mono text-[9px] font-semibold',
-                          canReorderQueue &&
-                            'touch-none cursor-grab hover:scale-105 hover:shadow-sm active:cursor-grabbing',
-                          item.status === 'analysing'
-                            ? 'border-blue-500 text-blue-700 dark:text-blue-300'
-                            : item.status === 'completed'
-                              ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
-                              : 'border-slate-300 text-muted-foreground dark:border-slate-700'
-                        )}
-                      >
-                        {index + 1}
-                      </button>
-                    </div>
-                    <div className="min-w-0 flex-1 rounded-lg border bg-background/60 transition-shadow hover:shadow-sm">
-                      <button
-                        type="button"
-                        onClick={() => openQueue(item)}
-                        className="w-full text-left"
-                      >
-                        <div className="flex min-w-0 items-center gap-2 px-3 py-2">
-                          <p className="shrink-0 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-primary">
-                              {item.queue_code}
-                              {runCount > 1 ? ` · Run ${runNumber}/${runCount}` : ''}
-                          </p>
-                          <span className="h-3 w-px shrink-0 bg-border" aria-hidden="true" />
-                          <h3
-                            className="flex min-w-0 flex-1 items-center gap-1.5 font-display text-[13px] font-semibold leading-4"
-                            title={item.client?.name ?? item.sample_label}
-                          >
-                            <Users className="h-3.5 w-3.5 shrink-0 text-primary" />
-                            <span className="truncate">
-                              {item.client?.name ?? item.sample_label}
-                            </span>
-                          </h3>
-                          <StatusPill tone={statusTone(item.status)}>
-                            {queueStatusLabels[item.status]}
-                          </StatusPill>
-                        </div>
-                        <div className="flex min-w-0 items-center gap-2 border-t border-blue-100 bg-blue-50/70 px-3 py-1.5 text-[11px] text-blue-950 dark:border-blue-900/70 dark:bg-blue-950/30 dark:text-blue-100">
-                          <CalendarDays className="h-3.5 w-3.5 shrink-0 text-primary" />
-                          <span className="shrink-0 font-semibold">
-                            Expected{' '}
-                            <strong className="font-mono text-[12px] font-bold tabular-nums text-primary dark:text-blue-300">
-                              {expectedWorkingDays} {expectedWorkingDays === 1 ? 'workday' : 'workdays'}
-                            </strong>
-                          </span>
-                          <span className="min-w-0 truncate font-mono font-semibold tabular-nums text-blue-800 dark:text-blue-200">
-                            {formatDay(segment.start_at)} → {formatDay(segment.end_at)}
-                          </span>
-                          {segment.user_edited ? (
-                            <span
-                              className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-amber-800 dark:bg-amber-950 dark:text-amber-200"
-                              title="Dates fixed by a calendar edit; planning will preserve this run"
-                            >
-                              <Lock className="h-2.5 w-2.5" /> Fixed
-                            </span>
-                          ) : null}
-                          {runCount > 1 ? (
-                            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-200">
-                              Split batch
-                            </span>
-                          ) : null}
-                          {isPast ? (
-                            <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                              Past
-                            </span>
-                          ) : isNextFuture ? (
-                            <span className="shrink-0 rounded bg-blue-700 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-white">
-                              Next
-                            </span>
-                          ) : null}
-                        </div>
-                      </button>
-                      <div className="flex min-w-0 items-center gap-2 border-t px-3 py-1.5">
-                        <span
-                          className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
-                          title={`${item.client ? item.sample_label : 'Internal laboratory'} · ${item.sample_count} samples · ${item.samples_per_week} samples/week · ${item.analysis_type}`}
-                        >
-                          {item.client ? item.sample_label : 'Internal laboratory'} ·{' '}
-                          {item.sample_count} samples · {item.samples_per_week}/week ·{' '}
-                          {item.analysis_type}
-                        </span>
-                        <div className="grid w-12 shrink-0 grid-cols-3 gap-1" aria-hidden="true">
-                          {queueStages.map((status, stageIndex) => (
-                            <span
-                              key={status}
-                              className={cn(
-                                'h-1 rounded-full',
-                                stageIndex <= stage && stage >= 0
-                                  ? item.status === 'completed'
-                                    ? 'bg-emerald-500'
-                                    : 'bg-blue-500'
-                                  : 'bg-slate-200 dark:bg-slate-800'
-                              )}
-                            />
-                          ))}
-                        </div>
-                        {normalizeAttachments(item.attachments).length ? (
-                          <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
-                            <Paperclip className="h-3 w-3" />
-                            {normalizeAttachments(item.attachments).length}
-                          </span>
-                        ) : null}
-                        {!isPast && activeQueueStatuses.includes(item.status) ? (
+            <div ref={runwayScrollRef} role="region" aria-label="Queue runs" tabIndex={0}
+              className="workspace-table relative max-h-[max(240px,calc(100dvh-210px))] lg:max-h-[max(240px,calc(100dvh-115px))] overflow-auto">
+              <table className="w-full min-w-[950px] table-fixed whitespace-nowrap text-left text-xs">
+                <thead className="text-muted-foreground [&_th]:h-8 [&_th]:px-2 [&_th]:font-medium">
+                  <tr>
+                    <th className="w-12">Order</th>
+                    <th className="w-[142px]">Batch</th>
+                    <th>Client</th>
+                    <th>Sample</th>
+                    <th className="w-[68px] text-right">Samples</th>
+                    <th className="w-[105px]">Start</th>
+                    <th className="w-[105px]">End</th>
+                    <th className="w-[80px] text-right">Workdays</th>
+                    <th className="w-[66px]">Timing</th>
+                    <th className="w-[114px]">Status</th>
+                    <th className="w-10"><span className="sr-only">Details</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y border-t">
+                  {runwayRows.map((row, index) => {
+                    const { item, segment, runNumber, runCount } = row;
+                    const start = new Date(segment.start_at);
+                    const end = new Date(segment.end_at);
+                    const today = startOfDay(new Date());
+                    const isPast = startOfDay(end) < today;
+                    const isCurrent = !isPast && startOfDay(start) <= today;
+                    const isNext = row.id === nextFutureRunwayId;
+                    const attachments = normalizeAttachments(item.attachments).length;
+                    return (
+                      <tr key={row.id} data-runway-id={row.id}
+                        ref={isNext ? nextQueueItemRef : undefined}
+                        className={cn('hover:bg-muted/50 [&_td]:px-2 [&_td]:py-1',
+                          isPast && 'text-muted-foreground',
+                          isNext && 'bg-accent',
+                          draggedQueueId === row.id && 'opacity-40',
+                          dragOverQueueId === row.id && draggedQueueId !== row.id && 'bg-primary/15'
+                        )}>
+                        <td>
                           <button
                             type="button"
-                            onClick={() => openQueue(item)}
-                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 dark:text-indigo-200 dark:hover:bg-indigo-950/40"
-                            aria-label={`Edit or split ${item.queue_code}`}
+                            disabled={!canReorderQueue}
+                            onPointerDown={event => {
+                              if (!canReorderQueue || event.button !== 0) return;
+                              event.preventDefault();
+                              setDraggedQueueId(row.id);
+                              setDragOverQueueId(row.id);
+                            }}
+                            onKeyDown={event => {
+                              if (!canReorderQueue || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                              event.preventDefault();
+                              moveQueueItem(row.id, event.key === 'ArrowUp' ? -1 : 1);
+                            }}
+                            aria-label={`Reorder ${item.queue_code}, run ${runNumber} of ${runCount}, position ${index + 1}`}
+                            title="Drag to reorder or use the up and down arrow keys"
+                            className="flex h-7 w-full touch-none items-center gap-1 rounded text-muted-foreground enabled:cursor-grab enabled:hover:bg-muted enabled:hover:text-primary"
                           >
-                            <Pencil className="h-3 w-3" /> Edit
+                            <GripVertical className="h-3.5 w-3.5" />{index + 1}
                           </button>
-                        ) : null}
-                        <select
-                          value={item.status}
-                          onChange={(event) =>
-                            quickStatusMutation.mutate({
-                              id: item.id,
-                              status: event.target.value as QueueStatus,
-                            })
-                          }
-                          className="h-7 max-w-24 shrink-0 rounded-md border bg-background px-1.5 text-[11px]"
-                          aria-label={`Update ${item.queue_code} status`}
-                        >
-                          {Object.entries(queueStatusLabels).map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-              {calendarView === 'year' ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-0 top-full hidden h-[720px] w-px 2xl:block"
-                />
-              ) : null}
+                        </td>
+                        <td>
+                          <button type="button" className="flex h-7 max-w-full items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            aria-label={`Edit or split ${item.queue_code}, run ${runNumber} of ${runCount}`} onClick={() => openQueue(item)}>
+                            <span className="truncate">{item.queue_code}</span>
+                            {runCount > 1 && <span className="text-[11px]">{runNumber}/{runCount}</span>}
+                            {segment.user_edited && <Lock className="h-3 w-3 shrink-0 text-warning" aria-label="Dates fixed" />}
+                          </button>
+                        </td>
+                        <td className="truncate font-medium" title={item.client?.name}>{item.client?.name ?? 'Internal laboratory'}</td>
+                        <td className="truncate" title={item.sample_label}>{item.sample_label}</td>
+                        <td className="text-right">{item.sample_count}</td>
+                        <td>{formatFullDay(start)}</td>
+                        <td>{formatFullDay(end)}</td>
+                        <td className="text-right">{countQueueWorkingDays(start, end)}</td>
+                        <td className={cn(isNext && 'font-semibold text-primary')}>{isPast ? 'Past' : isCurrent ? 'Today' : isNext ? 'Next' : 'Future'}</td>
+                        <td>
+                          <select value={item.status}
+                            onChange={event => quickStatusMutation.mutate({ id: item.id, status: event.target.value as QueueStatus })}
+                            className={cn('h-7 w-full rounded-md border bg-card px-1 text-xs font-medium',
+                              item.status === 'completed' ? 'text-success' : item.status === 'analysing' ? 'text-primary' : 'text-foreground'
+                            )}
+                            aria-label={`Update ${item.queue_code} status`}>
+                            {Object.entries(queueStatusLabels).map(([value, label]) => (
+                              <option key={value} value={value}>{label}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td>
+                          <InlineHelp label={`Details for ${item.queue_code}`}>
+                            <strong>{item.queue_code} · Run {runNumber}/{runCount}</strong>
+                            <div>{item.client?.name ?? 'Internal laboratory'}</div>
+                            <div>{item.sample_label}</div>
+                            <div>{item.analysis_type} · {item.samples_per_week} samples/week</div>
+                            {segment.user_edited && <div>Planning preserves these fixed dates.</div>}
+                            {attachments > 0 && <div>{attachments} attachments</div>}
+                          </InlineHelp>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           ) : (
-            <div className="grid min-h-32 place-items-center px-6 text-center">
+            <div className="grid place-items-center p-3 text-center">
               <div>
                 <FlaskConical className="mx-auto h-6 w-6 text-muted-foreground" />
                 <h3 className="mt-3 text-sm font-semibold">No queue items here</h3>
-                <p className="mt-1 max-w-xs text-xs leading-5 text-muted-foreground">
-                  Check in a sample batch or change the current filters.
-                </p>
                 <Button className="mt-4" size="sm" onClick={openNewQueue}>
                   Check in samples
                 </Button>
@@ -2247,17 +2114,12 @@ export function QueueDashboard() {
             </div>
           )}
         </section>
-
-        <section className="min-w-0 overflow-hidden rounded-lg border bg-card shadow-sm">
-          <div className="flex flex-wrap items-center gap-2 border-b p-panel">
-            <div>
-              <div className="flex items-center gap-2">
-                <CalendarDays className="h-4 w-4 text-primary" />
-                <h2 className="font-display text-base font-semibold">Analysis calendar</h2>
-              </div>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                Drag empty dates to add. Drag a bar to move it, or its edge grips to resize.
-              </p>
+      ) : (
+        <section className="min-w-0 overflow-hidden rounded-lg border bg-card">
+          <div className="flex flex-wrap items-center gap-2 border-b px-panel py-1.5">
+            <div className="flex items-center gap-1">
+              <h2 className="text-sm font-semibold">Analysis calendar</h2>
+              <InlineHelp label="Using the calendar">Drag empty dates to add an event. Drag a bar to move it or its edges to resize it. Right-click a run to split it.</InlineHelp>
             </div>
             <div className="flex flex-wrap items-center gap-1 md:ml-auto">
               <Button
@@ -2301,7 +2163,7 @@ export function QueueDashboard() {
                 }
               >
                 <ChevronLeft className="h-4 w-4" />
-                <span className="sr-only">Previous month</span>
+                <span className="sr-only">Previous {calendarView}</span>
               </Button>
               <button
                 type="button"
@@ -2338,7 +2200,7 @@ export function QueueDashboard() {
                 }
               >
                 <ChevronRight className="h-4 w-4" />
-                <span className="sr-only">Next month</span>
+                <span className="sr-only">Next {calendarView}</span>
               </Button>
             </div>
           </div>
@@ -2848,7 +2710,7 @@ export function QueueDashboard() {
             </span>
           </div>
         </section>
-      </div>
+      )}
 
       {calendarContextMenu
         ? (() => {

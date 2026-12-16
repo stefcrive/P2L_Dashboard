@@ -1,46 +1,91 @@
 import * as React from 'react';
-import { AlertCircle, Inbox } from 'lucide-react';
+import { AlertCircle, Inbox, type LucideIcon } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
+import { InlineHelp } from './inline-help';
 import { cn } from '@/lib/utils';
 
 export function PageHeader({
-  eyebrow,
   title,
   actions,
+  children,
   className,
 }: {
-  eyebrow?: string;
   title: string;
   actions?: React.ReactNode;
+  children?: React.ReactNode;
   className?: string;
 }) {
   return (
     <header
       className={cn(
-        'flex flex-wrap items-center justify-between gap-2 border-b pb-2',
+        'flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1.5',
         className
       )}
     >
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-        {eyebrow ? (
-          <p className="mb-1 font-mono text-xs font-medium uppercase tracking-[0.06em] text-primary">
-            {eyebrow}
-          </p>
-        ) : null}
-        <h1 className="font-display text-[22px] font-semibold leading-tight tracking-[-0.02em]">
-          {title}
-        </h1>
-      </div>
-      {actions ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <h1 className="min-w-0 break-words font-display text-lg font-semibold leading-tight tracking-tight">
+        {title}
+      </h1>
+      {children}
+      {actions && (
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           {actions}
         </div>
-      ) : null}
+      )}
     </header>
   );
 }
 
+export function ViewSwitcher<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: ReadonlyArray<readonly [T, string, LucideIcon]>;
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value as T)}
+        className="h-control min-w-0 flex-1 rounded-md border bg-card px-1.5 text-xs font-medium sm:max-w-56 lg:hidden"
+      >
+        {options.map(([key, name]) => (
+          <option key={key} value={key}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <div
+        role="group"
+        aria-label={label}
+        className="hidden max-w-full items-center gap-1 overflow-x-auto lg:flex"
+      >
+        {options.map(([key, name, Icon]) => (
+          <Button
+            key={key}
+            type="button"
+            variant="ghost"
+            onClick={() => onChange(key)}
+            aria-pressed={value === key}
+            className="gap-1.5 px-2 font-medium text-muted-foreground aria-pressed:bg-accent aria-pressed:text-primary focus-visible:ring-inset"
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {name}
+          </Button>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export function SectionPanel({
+  id,
   title,
   description,
   actions,
@@ -49,6 +94,7 @@ export function SectionPanel({
   bodyClassName,
 }: {
   title: string;
+  id?: string;
   description?: string;
   actions?: React.ReactNode;
   children: React.ReactNode;
@@ -57,87 +103,29 @@ export function SectionPanel({
 }) {
   return (
     <section
-      className={cn('workspace-panel overflow-hidden rounded-lg border bg-card', className)}
+      id={id}
+      className={cn(
+        'workspace-panel overflow-hidden rounded-lg border bg-card',
+        className
+      )}
     >
       <div className="workspace-panel-header border-b">
-        <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold leading-tight">
+        <div className="flex min-w-0 items-center gap-0.5">
+          <h2 className="font-display text-sm font-semibold leading-tight">
             {title}
           </h2>
-          {description ? (
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {description}
-            </p>
-          ) : null}
+          {description && (
+            <InlineHelp label={`About ${title}`}>{description}</InlineHelp>
+          )}
         </div>
         {actions ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">{actions}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {actions}
+          </div>
         ) : null}
       </div>
       <div className={cn('p-panel', bodyClassName)}>{children}</div>
     </section>
-  );
-}
-
-export function MetricRail({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <section
-      aria-label="Key metrics"
-      className={cn(
-        'grid grid-cols-2 overflow-hidden rounded-lg border bg-card divide-x',
-        className
-      )}
-    >
-      {children}
-    </section>
-  );
-}
-
-const metricToneClass = {
-  neutral: 'before:bg-slate-300 dark:before:bg-slate-700',
-  primary: 'before:bg-primary',
-  success: 'before:bg-success',
-  warning: 'before:bg-warning',
-  danger: 'before:bg-destructive',
-  special: 'before:bg-special',
-};
-
-export function MetricTile({
-  label,
-  value,
-  detail,
-  tone = 'neutral',
-}: {
-  label: string;
-  value: React.ReactNode;
-  detail?: React.ReactNode;
-  tone?: keyof typeof metricToneClass;
-}) {
-  return (
-    <div
-      className={cn(
-        'relative min-w-0 px-panel py-2 before:absolute before:inset-y-2 before:left-0 before:w-0.5',
-        metricToneClass[tone]
-      )}
-    >
-      <p className="font-mono text-xs font-medium uppercase tracking-[0.05em] text-muted-foreground">
-        {label}
-      </p>
-      <p className="mt-1 break-words font-mono text-lg font-semibold leading-none tabular-nums">
-        {value}
-      </p>
-      {detail ? (
-        <p className="mt-1.5 truncate text-xs text-muted-foreground">
-          {detail}
-        </p>
-      ) : null}
-    </div>
   );
 }
 
@@ -149,12 +137,7 @@ export function Toolbar({
   className?: string;
 }) {
   return (
-    <div
-      className={cn(
-        'rounded-lg border bg-muted p-3',
-        className
-      )}
-    >
+    <div className={cn('rounded-lg border bg-card p-2', className)}>
       {children}
     </div>
   );
@@ -163,8 +146,7 @@ export function Toolbar({
 const statusToneClass = {
   neutral:
     'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
-  primary:
-    'border-primary/20 bg-accent text-primary',
+  primary: 'border-primary/20 bg-accent text-primary',
   success:
     'border-success/20 bg-[var(--success-background)] text-success dark:bg-success/10',
   warning:
@@ -210,19 +192,25 @@ export function EmptyState({
 }) {
   const Icon = error ? AlertCircle : Inbox;
   return (
-    <div role={error ? 'alert' : 'status'} className="flex min-h-24 flex-col items-center justify-center rounded-md border border-dashed px-3 py-3 text-center">
+    <div
+      role={error ? 'alert' : 'status'}
+      className="flex flex-wrap items-center justify-center gap-1.5 px-3 py-4 text-xs"
+    >
       <Icon
         className={cn(
-          'mb-1.5 h-4 w-4',
+          'h-4 w-4',
           error ? 'text-destructive' : 'text-muted-foreground'
         )}
-        aria-hidden="true"
+        aria-hidden
       />
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <p className="mt-1 max-w-md text-xs leading-5 text-muted-foreground">
-        {description}
-      </p>
-      {action ? <div className="mt-2">{action}</div> : null}
+      <h3 className="font-medium">{title}</h3>
+      {description &&
+        (error ? (
+          <span className="break-words text-destructive">{description}</span>
+        ) : (
+          <InlineHelp label={`About ${title}`}>{description}</InlineHelp>
+        ))}
+      {action}
     </div>
   );
 }

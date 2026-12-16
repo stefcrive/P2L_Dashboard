@@ -255,59 +255,6 @@ async function fetchInvoiceSettings(): Promise<InvoiceSettings> {
 
 export type FinanceDashboardView = 'ledger' | 'create' | 'quotation';
 
-function FinanceBreadcrumb({
-  view,
-  clientId,
-  clientName,
-}: {
-  view: FinanceDashboardView;
-  clientId?: string;
-  clientName?: string;
-}) {
-  return (
-    <nav
-      aria-label="Breadcrumb"
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
-    >
-      <Link
-        href="/"
-        className="rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Overview
-      </Link>
-      <span aria-hidden="true">/</span>
-      {view !== 'ledger' ? (
-        <>
-          <Link
-            href="/clients"
-            className="rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Clients
-          </Link>
-          <span aria-hidden="true">/</span>
-          <Link
-            href={{
-              pathname: '/clients',
-              query: clientId ? { clientId } : undefined,
-            }}
-            className="max-w-52 truncate rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {clientName || 'Client record'}
-          </Link>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page" className="font-medium text-foreground">
-            {view === 'quotation' ? 'Cotação de serviço' : 'Add invoice'}
-          </span>
-        </>
-      ) : (
-        <span aria-current="page" className="font-medium text-foreground">
-          Invoices
-        </span>
-      )}
-    </nav>
-  );
-}
-
 export function FinanceDashboard({
   view = 'ledger',
   clientId,
@@ -650,12 +597,7 @@ export function FinanceDashboard({
   }
 
   return (
-    <div className="space-y-3">
-      <FinanceBreadcrumb
-        view={view}
-        clientId={clientId}
-        clientName={scopedClient?.name || draft.clientName}
-      />
+    <div className="space-y-workspace">
       <PageHeader
         title={
           isQuotation

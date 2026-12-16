@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  ChevronRight,
   ExternalLink,
   FileSearch,
   Loader2,
@@ -131,25 +130,7 @@ export function KnowledgeEngineSearch({ engineId }: { engineId: string }) {
 
   return (
     <div className="space-y-workspace">
-      <nav
-        aria-label="Breadcrumb"
-        className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-muted-foreground"
-      >
-        <Link href="/knowledge" className="hover:text-foreground">
-          Knowledge engine
-        </Link>
-        <ChevronRight className="h-3 w-3" aria-hidden="true" />
-        <Link href="/knowledge?tab=engines" className="hover:text-foreground">
-          Engines & sources
-        </Link>
-        <ChevronRight className="h-3 w-3" aria-hidden="true" />
-        <span className="text-foreground">
-          Search {engine?.name ?? `#${engineId}`}
-        </span>
-      </nav>
-
       <PageHeader
-        eyebrow="Engine dataset search"
         title={engine?.name ?? 'Knowledge engine'}
         actions={
           engine ? (
@@ -163,7 +144,9 @@ export function KnowledgeEngineSearch({ engineId }: { engineId: string }) {
             </div>
           ) : null
         }
-      />
+      >
+        <Button asChild size="sm" variant="outline"><Link href="/knowledge?tab=engines">Back to engines</Link></Button>
+      </PageHeader>
 
       <Toolbar>
         <form

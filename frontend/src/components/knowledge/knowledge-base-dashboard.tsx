@@ -38,6 +38,7 @@ import {
 import {
   EmptyState,
   PageHeader,
+  ViewSwitcher,
   SectionPanel,
   StatusPill,
 } from '@/components/dashboard/primitives';
@@ -274,9 +275,12 @@ async function responseJson<T>(response: Response): Promise<T> {
 
 export function KnowledgeBaseDashboard({
   initialTab = 'chat',
+  labScope = false,
 }: {
   initialTab?: Tab;
+  labScope?: boolean;
 }) {
+  const [labMode, setLabMode] = useState(labScope);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -337,6 +341,7 @@ export function KnowledgeBaseDashboard({
       }
     } catch (error) {
       if(controller.signal.aborted) return;
+      if (!quiet) setLabMode(true);
       setPageError(
         error instanceof Error
           ? error.message
@@ -656,17 +661,12 @@ export function KnowledgeBaseDashboard({
 
   if (pageError && !overview) {
     return (
-      <EmptyState
-        error
-        title="Knowledge database unavailable"
-        description={pageError}
-        action={
-          <Button variant="outline" onClick={() => void loadOverview()}>
-            <RefreshCw className="mr-2 h-3.5 w-3.5" />
-            Retry
-          </Button>
-        }
-      />
+      <div className="space-y-workspace">
+        <PageHeader title="Knowledge" />
+        <EmptyState error title="Knowledge database unavailable" description={pageError}
+          action={<Button variant="outline" onClick={() => void loadOverview()}><RefreshCw className="mr-2 h-3.5 w-3.5" />Retry</Button>} />
+        <KnowledgeEngineChat labScope={labMode} onLabScopeChange={setLabMode} engines={[]} onEnginesChanged={() => loadOverview(true)} />
+      </div>
     );
   }
 
@@ -684,38 +684,18 @@ export function KnowledgeBaseDashboard({
     enrichmentModel
   );
   return (
-    <div className="space-y-3">
-      <PageHeader
-        title="Knowledge engine"
-      />
-
-      <div className="flex gap-workspace overflow-x-auto border-b border-border/70">
-        {(
-          [
-            ['chat', BrainCircuit, 'Knowledge chat'],
-            ['processing', Activity, 'Processing'],
-            ['review', ClipboardCheck, 'Review queue'],
-            ['engines', Database, 'Engines & sources'],
-          ] as const
-        ).map(([value, Icon, label]) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setTab(value)}
-            aria-current={tab === value ? 'page' : undefined}
-            className={cn(
-              'relative flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-transparent bg-muted px-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-              value === 'chat'
-                ? 'text-xs font-semibold text-foreground'
-                : 'text-[11px] font-medium text-muted-foreground/70 hover:text-muted-foreground',
-              tab === value && 'border-primary bg-primary text-primary-foreground hover:text-primary-foreground'
-            )}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-          </button>
-        ))}
-      </div>
+    <div className="space-y-workspace">
+      <PageHeader title="Knowledge">
+        <ViewSwitcher label="Knowledge views" value={tab} onChange={setTab}
+          options={[
+            ['chat', 'Assistant', BrainCircuit],
+            ['processing', 'Processing', Activity],
+            ['review', 'Review queue', ClipboardCheck],
+            ['engines', 'Engines & sources', Database],
+            ...(tab === 'ask' ? [['ask', 'Ask', Search] as const] : []),
+            ...(tab === 'library' ? [['library', 'Library', FileSearch] as const] : []),
+          ] as const} />
+      </PageHeader>
 
       {actionError ? (
         <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
@@ -726,6 +706,7 @@ export function KnowledgeBaseDashboard({
 
       {tab === 'chat' ? (
         <KnowledgeEngineChat
+          labScope={labMode} onLabScopeChange={setLabMode}
           engines={data.engines}
           onEnginesChanged={() => loadOverview(true)}
         />

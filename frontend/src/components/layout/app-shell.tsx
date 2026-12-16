@@ -1,136 +1,331 @@
 'use client';
 
 import Link from 'next/link';
-import type { Route } from 'next';
-import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useOperationsSummary } from '@/lib/operations/use-summary';
+import dynamic from 'next/dynamic';
+import { usePathname } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import {
-  ListOrdered,
   BookOpenCheck,
   Boxes,
   Building2,
-  Bot,
   FlaskConical,
   LayoutDashboard,
   LibraryBig,
+  ListOrdered,
+  LogOut,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   Users,
+  X,
 } from 'lucide-react';
 
+import { useOperationsSummary } from '@/lib/operations/use-summary';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 import { ThemeToggle } from './theme-toggle';
 import { EvoStudioBrand, P2LLogo } from './brand-logos';
 
+const TradingChatAssistant = dynamic(
+  () =>
+    import('@/components/chat/trading-chat-assistant').then(
+      (module) => module.TradingChatAssistant
+    ),
+  { ssr: false }
+);
+
 const navigation = [
   { href: '/', label: 'Overview', icon: LayoutDashboard },
-  { href: '/clients', label: 'Clients', icon: Users },
-  { href: '/results', label: 'Results', icon: FlaskConical },
   { href: '/queue', label: 'Queue', icon: ListOrdered },
+  { href: '/lab-book', label: 'Lab book', icon: BookOpenCheck },
+  { href: '/results', label: 'Results', icon: FlaskConical },
+  { href: '/clients', label: 'Clients', icon: Users },
   { href: '/materials', label: 'Inventory', icon: Boxes },
   { href: '/providers', label: 'Providers', icon: Building2 },
-  { href: '/lab-book', label: 'Lab book', icon: BookOpenCheck },
   { href: '/knowledge', label: 'Knowledge', icon: LibraryBig },
-  { href: '/assistant', label: 'Assistant', icon: Bot },
   { href: '/settings', label: 'Settings', icon: Settings },
 ] as const;
 
-function formatBackupAge(value: string | null | undefined) {
-  if (!value) return '—';
-  const deltaMs = Date.now() - new Date(value).getTime();
-  const hours = Math.max(0, Math.round(deltaMs / 3_600_000));
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
+function Navigation({
+  collapsed,
+  onNavigate,
+}: {
+  collapsed: boolean;
+  onNavigate?: () => void;
+}) {
+  const pathname = usePathname();
+  return (
+    <Tooltip.Provider delayDuration={150}>
+      <nav aria-label="Primary" className="grid gap-0.5 p-2">
+        {navigation.map(({ href, label, icon: Icon }) => {
+          const active =
+            pathname === href ||
+            (href !== '/' && pathname.startsWith(href + '/'));
+          const link = (
+            <Link
+              href={href}
+              onClick={onNavigate}
+              aria-label={label}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex h-10 items-center gap-2.5 rounded-md border border-transparent text-[13px] font-medium hover:bg-muted md:h-[34px]',
+                collapsed ? 'justify-center' : 'px-2.5',
+                active
+                  ? 'border-primary/20 bg-accent text-primary hover:bg-accent'
+                  : 'text-foreground/80'
+              )}
+            >
+              <Icon
+                className={cn('h-4 w-4', !active && 'text-muted-foreground')}
+                strokeWidth={1.8}
+                aria-hidden
+              />
+              {!collapsed && label}
+            </Link>
+          );
+          return (
+            <div
+              key={href}
+              className={cn(
+                (href === '/clients' || href === '/knowledge') &&
+                  'mt-1.5 border-t pt-2'
+              )}
+            >
+              {collapsed ? (
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      side="right"
+                      sideOffset={8}
+                      className="z-50 rounded-md border bg-popover px-2 py-1 text-xs shadow-sm"
+                    >
+                      {label}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              ) : (
+                link
+              )}
+            </div>
+          );
+        })}
+      </nav>
+    </Tooltip.Provider>
+  );
 }
 
-export function AppShell({ children, requireAuth = false }: { children: React.ReactNode; requireAuth?: boolean }) {
-  const pathname = usePathname();
-  const router = useRouter();
-  const headerRef = useRef<HTMLElement>(null);
-  const [now, setNow] = useState<Date | null>(null);
-  const summaryQuery = useOperationsSummary(pathname !== '/login', true);
-
-  const currentItem = useMemo(
-    () =>
-      navigation.find((item) =>
-        item.href === '/' ? pathname === '/' : pathname.startsWith(item.href)
-      ) ?? navigation[0],
-    [pathname]
+function Brand() {
+  return (
+    <Link
+      href="/"
+      aria-label="P2L laboratory workspace home"
+      className="flex items-center gap-2 rounded-md text-sm font-semibold tracking-tight [&_img]:h-6 [&_img]:w-9"
+    >
+      <P2LLogo />
+      <span className="hidden min-[360px]:inline">P2L Lab</span>
+    </Link>
   );
+}
+
+const sidebarKey = 'p2l-sidebar-collapsed';
+
+export function AppShell({
+  children,
+  requireAuth = false,
+}: {
+  children: React.ReactNode;
+  requireAuth?: boolean;
+}) {
+  const pathname = usePathname();
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const summary = useOperationsSummary(pathname !== '/login', true);
 
   useEffect(() => {
-    setNow(new Date());
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
-
-    const updateHeight = () => {
-      document.documentElement.style.setProperty(
-        '--app-header-height',
-        `${header.getBoundingClientRect().height}px`
-      );
+    try {
+      setCollapsed(localStorage.getItem(sidebarKey) === 'true');
+    } catch {
+      /* Storage can be disabled. */
+    }
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const closeOnResize = () => {
+      if (desktop.matches) setMobileOpen(false);
     };
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(header);
-    return () => observer.disconnect();
-  }, [pathname]);
-
-  const summary = summaryQuery.data;
-  const databaseReady = summaryQuery.isSuccess && summary?.source !== 'unavailable';
-  const databaseStarting = summaryQuery.isPending || summaryQuery.isFetching;
+    desktop.addEventListener('change', closeOnResize);
+    return () => desktop.removeEventListener('change', closeOnResize);
+  }, []);
 
   if (pathname === '/login') return <>{children}</>;
 
+  const ready = summary.isSuccess && summary.data.source !== 'unavailable';
+  const status = ready
+    ? 'Connected'
+    : summary.isFetching
+      ? 'Connecting'
+      : summary.isRefetchError
+        ? 'Refresh failed'
+        : 'Offline';
+  const toggle = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  const connection = (
+    <span
+      role="status"
+      title={status}
+      className={cn(
+        'inline-flex items-center gap-1.5 text-xs',
+        ready ? 'text-success' : 'text-warning'
+      )}
+    >
+      <span className="h-2 w-2 rounded-full bg-current" aria-hidden />
+      <span className={collapsed ? 'md:sr-only' : ''}>{status}</span>
+    </span>
+  );
+  const signOut = requireAuth && (
+    <Button
+      size="icon"
+      variant="ghost"
+      aria-label="Sign out"
+      title="Sign out"
+      onClick={async () => {
+        const response = await fetch('/api/auth/logout', { method: 'POST' });
+        if (response.ok) window.location.assign('/login');
+      }}
+    >
+      <LogOut className="h-4 w-4" />
+    </Button>
+  );
+
   return (
-    <div className="min-h-screen overflow-x-clip">
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-white">Skip to workspace</a>
-      <header ref={headerRef} className="fixed inset-x-0 top-0 z-50 border-b bg-card">
-        <div className="flex min-h-[68px] w-full items-center gap-3 px-4">
-          <Link href="/" aria-label="P2L laboratory workspace home" className="flex shrink-0 items-center gap-2.5 rounded-md lg:w-[184px]">
-            <P2LLogo />
-            <span className="hidden leading-none sm:block"><span className="block text-sm font-semibold">P2L</span><span className="mt-1 block text-xs text-muted-foreground">Laboratory workspace</span></span>
-          </Link>
-          <div className="hidden items-center gap-2 border-l pl-4 text-sm lg:flex"><span className="text-muted-foreground">Workspace</span><span className="text-border">/</span><strong className="font-medium">{currentItem.label}</strong></div>
-          <label className="min-w-0 flex-1 lg:hidden">
-            <span className="sr-only">Current section</span>
-            <select value={currentItem.href} onChange={(event) => router.push(event.target.value as Route)} className="h-9 w-full rounded-md border border-input bg-card px-2 text-sm sm:max-w-56">
-              {navigation.map((item) => <option key={item.href} value={item.href}>{item.label}</option>)}
-            </select>
-          </label>
-          <div className="ml-auto flex items-center gap-3">
-            <EvoStudioBrand compact />
-            <span className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground xl:block">{now ? new Intl.DateTimeFormat('en-GB', {dateStyle: 'medium', timeStyle: 'short'}).format(now) : '—'}</span>
-            <span className={cn('hidden items-center gap-1.5 rounded-md border px-2 py-1 text-xs sm:flex', databaseReady ? 'border-success/20 bg-success/5 text-success' : 'border-warning/20 bg-warning/5 text-warning')}>
-              <span className={cn('h-1.5 w-1.5 rounded-full', databaseReady ? 'bg-success' : 'bg-warning')} aria-hidden="true" />
-              {databaseReady ? 'Connected' : databaseStarting ? 'Connecting' : summaryQuery.isRefetchError ? 'Refresh failed' : 'Connection unavailable'}
-            </span>
-            <ThemeToggle />
-            {requireAuth && <button type="button" className="h-8 rounded-md border bg-card px-2 text-xs hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={async () => { const response = await fetch('/api/auth/logout', { method: 'POST' }); if (response.ok) window.location.assign('/login'); }}>Sign out</button>}
+    <div
+      className={cn('min-h-screen', collapsed && '[--app-sidebar-width:52px]')}
+    >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+      >
+        Skip to workspace
+      </a>
+      <div className="fixed inset-x-0 top-0 z-40 flex flex-col border-b bg-card md:bottom-0 md:right-auto md:w-[var(--app-sidebar-width)] md:border-b-0 md:border-r">
+        <aside className="hidden min-h-0 flex-1 flex-col overflow-y-auto md:flex">
+          <div
+            className={cn(
+              'flex h-12 shrink-0 items-center border-b',
+              collapsed ? 'justify-center' : 'justify-between pl-3 pr-2'
+            )}
+          >
+            {!collapsed && <Brand />}
+            <Button
+              size="icon"
+              variant="ghost"
+              title={toggle}
+              aria-label={toggle}
+              aria-expanded={!collapsed}
+              onClick={() => {
+                setCollapsed(!collapsed);
+                try {
+                  localStorage.setItem(sidebarKey, String(!collapsed));
+                } catch {
+                  /* The toggle still works for the current visit. */
+                }
+              }}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </Button>
           </div>
-        </div>
-      </header>
-      <aside className="fixed bottom-0 left-0 top-[var(--app-header-height)] hidden w-[216px] flex-col border-r bg-card p-3 lg:flex">
-        <p className="px-2 pb-3 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Laboratory operations</p>
-        <nav className="grid gap-1" aria-label="Primary">
-          {navigation.map((item) => {
-            const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
-            const Icon = item.icon;
-            return <Link key={item.href} href={item.href as Route} aria-current={active ? 'page' : undefined} className={cn('flex min-h-9 items-center gap-2.5 rounded-md border border-transparent px-2.5 text-[13px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground', active && 'border-primary/20 bg-accent text-primary hover:text-primary')}><Icon className="h-[18px] w-[18px]" strokeWidth={1.6} aria-hidden="true" />{item.label}</Link>;
-          })}
-        </nav>
-        <div className="mt-auto space-y-3 border-t px-2 pt-4 text-xs">
-          <div className="flex items-center justify-between text-muted-foreground"><span>Draft results</span><strong className="font-mono font-medium text-foreground">{summary?.pendingResults ?? '—'}</strong></div>
-          <div className="flex items-center justify-between text-muted-foreground"><span>Maintenance due</span><strong className={cn('font-mono font-medium', summary?.maintenanceDue ? 'text-warning' : 'text-foreground')}>{summary?.maintenanceDue ?? '—'}</strong></div>
-          <div className="flex items-center justify-between text-muted-foreground"><span title="Latest full backup verified by an isolated restore">Last restore test</span><strong className="font-mono font-medium text-foreground">{formatBackupAge(summary?.lastBackupAt)}</strong></div>
-          <p className="border-t pt-3 text-muted-foreground">P2L · IRMS laboratory</p>
-        </div>
-      </aside>
-      <main id="main-content" className="workspace-main min-w-0 px-3 pb-10 pt-[calc(var(--app-header-height)+16px)] sm:px-4 lg:ml-[216px]">{children}</main>
+          <Navigation collapsed={collapsed} />
+        </aside>
+        <header
+          className={cn(
+            'flex h-[var(--app-header-height)] shrink-0 items-center gap-1 px-2 md:h-auto md:flex-col md:border-t md:py-2',
+            collapsed && 'md:gap-2'
+          )}
+        >
+          <div className="flex items-center gap-1 md:hidden">
+            <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+              <Dialog.Trigger asChild>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Open navigation"
+                >
+                  <Menu className="h-5 w-5" />
+                </Button>
+              </Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-[80] bg-slate-950/35" />
+                <Dialog.Content
+                  aria-describedby={undefined}
+                  className="fixed inset-y-0 left-0 z-[81] w-60 overflow-y-auto border-r bg-card shadow-lg"
+                >
+                  <div className="flex h-12 items-center justify-between border-b px-3">
+                    <Dialog.Title className="text-sm font-semibold">
+                      P2L Lab
+                    </Dialog.Title>
+                    <Dialog.Close asChild>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Close navigation"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </Dialog.Close>
+                  </div>
+                  <Navigation
+                    collapsed={false}
+                    onNavigate={() => setMobileOpen(false)}
+                  />
+                  <div className="border-t p-3">
+                    <EvoStudioBrand />
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+            <Brand />
+          </div>
+          <div
+            className={cn(
+              'order-last flex items-center gap-0.5 md:order-first md:w-full',
+              collapsed ? 'md:flex-col md:gap-1.5' : 'md:pl-1'
+            )}
+          >
+            {connection}
+            <div
+              className={cn(
+                'flex items-center',
+                collapsed ? 'md:flex-col' : 'md:ml-auto'
+              )}
+            >
+              <ThemeToggle />
+              {signOut}
+            </div>
+          </div>
+          <div
+            className={cn(
+              'ml-auto flex items-center md:w-full md:justify-between [&_img]:h-5 [&_img]:w-6',
+              collapsed ? 'md:flex-col-reverse md:gap-2' : 'md:pl-1'
+            )}
+          >
+            <div className="hidden md:block">
+              <EvoStudioBrand compact={collapsed} />
+            </div>
+            <TradingChatAssistant />
+          </div>
+        </header>
+      </div>
+      <main
+        id="main-content"
+        className="workspace-main md:ml-[var(--app-sidebar-width)]"
+      >
+        {children}
+      </main>
     </div>
   );
 }

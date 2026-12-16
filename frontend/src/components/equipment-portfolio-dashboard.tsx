@@ -2,12 +2,10 @@
 
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Save, Trash2, Wrench, X } from 'lucide-react';
+import { Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 
 import {
   EmptyState,
-  MetricRail,
-  MetricTile,
   PageHeader,
   StatusPill,
 } from '@/components/dashboard/primitives';
@@ -221,7 +219,6 @@ export function EquipmentPortfolioDashboard() {
   return (
     <div className="space-y-3">
       <PageHeader
-        eyebrow="Laboratory settings"
         title="Equipment portfolio"
         actions={
           <Button onClick={openNew}>
@@ -237,38 +234,11 @@ export function EquipmentPortfolioDashboard() {
         </p>
       ) : null}
 
-      <MetricRail className="md:grid-cols-3">
-        <MetricTile
-          label="Portfolio"
-          value={assets.length}
-          detail="Defined equipment"
-          tone="primary"
-        />
-        <MetricTile
-          label="Active"
-          value={activeCount}
-          detail="Available as destinations"
-          tone="success"
-        />
-        <MetricTile
-          label="Service due"
-          value={serviceDueCount}
-          detail="Needs attention"
-          tone={serviceDueCount ? 'warning' : 'success'}
-        />
-      </MetricRail>
-
       <Card className="overflow-hidden">
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <div>
-            <CardTitle>Laboratory equipment</CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Select a row to edit identity, location, provider, or operating state.
-            </p>
-          </div>
-          <div className="grid h-9 w-9 place-items-center rounded-md border bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-            <Wrench className="h-4 w-4" aria-hidden="true" />
-          </div>
+        <CardHeader className="flex-row flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <CardTitle className="text-foreground">Equipment ({assets.length})</CardTitle>
+          <span>{activeCount} active</span>
+          <span className={serviceDueCount ? 'text-warning' : ''}>{serviceDueCount} due for service</span>
         </CardHeader>
         <CardContent className="p-0">
           {assetsQuery.isLoading ? (
@@ -279,8 +249,11 @@ export function EquipmentPortfolioDashboard() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Code</TableHead>
                   <TableHead>Equipment</TableHead>
-                  <TableHead>Identity</TableHead>
+                  <TableHead>Manufacturer</TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead>Serial number</TableHead>
                   <TableHead>Location</TableHead>
                   <TableHead>Provider</TableHead>
                   <TableHead>Status</TableHead>
@@ -298,18 +271,11 @@ export function EquipmentPortfolioDashboard() {
                       if (event.key === 'Enter') openAsset(asset);
                     }}
                   >
-                    <TableCell>
-                      <p className="font-medium">{asset.name}</p>
-                      <p className="font-mono text-[11px] text-muted-foreground">
-                        {asset.asset_code}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <p>{[asset.manufacturer, asset.model].filter(Boolean).join(' · ') || '—'}</p>
-                      <p className="font-mono text-[11px] text-muted-foreground">
-                        {asset.serial_number ? `SN ${asset.serial_number}` : 'No serial number'}
-                      </p>
-                    </TableCell>
+                    <TableCell className="font-mono">{asset.asset_code}</TableCell>
+                    <TableCell className="font-medium">{asset.name}</TableCell>
+                    <TableCell>{asset.manufacturer ?? '—'}</TableCell>
+                    <TableCell>{asset.model ?? '—'}</TableCell>
+                    <TableCell>{asset.serial_number ?? '—'}</TableCell>
                     <TableCell>{asset.location ?? '—'}</TableCell>
                     <TableCell>{asset.provider?.name ?? '—'}</TableCell>
                     <TableCell>

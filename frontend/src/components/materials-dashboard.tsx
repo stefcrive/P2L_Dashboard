@@ -28,6 +28,7 @@ import {
 } from '@/components/dashboard/primitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { InlineHelp } from '@/components/dashboard/inline-help';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ProvidersDirectory } from '@/components/operations/providers-dashboard';
@@ -442,13 +443,13 @@ async function deletePurchaseList(id: string): Promise<{ message: string }> {
   return { message: result?.message ?? 'Purchase request deleted.' };
 }
 
-export function MaterialsDashboard() {
+export function MaterialsDashboard({ initialLowStock = false }: { initialLowStock?: boolean }) {
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<FiltersState>({
     search: '',
     type: 'all',
     equipment: 'all',
-    lowStockOnly: false,
+    lowStockOnly: initialLowStock,
   });
   const [statusMessage, setStatusMessage] = useState('');
   const [draftItems, setDraftItems] = useState<Record<string, DraftItem>>({});
@@ -638,26 +639,13 @@ export function MaterialsDashboard() {
   }
 
   return (
-    <div className="min-w-0 space-y-3">
-      <PageHeader
-        eyebrow="Laboratory supply"
-        title="Inventory"
-        actions={
-          <StatusPill
-            tone={
-              data?.source === 'local' || data?.source === 'supabase'
-                ? 'success'
-                : 'warning'
-            }
-          >
-            {data?.source === 'local'
-              ? 'Embedded PostgreSQL'
-              : data?.source === 'supabase'
-                ? 'Supabase'
-                : 'Filesystem preview'}
-          </StatusPill>
-        }
-      />
+    <div className="min-w-0 space-y-workspace">
+      <PageHeader title="Inventory" actions={
+        <Button onClick={openNewMaterial}><Plus className="mr-1.5 h-4 w-4" />Add item</Button>
+      }>
+        <span className="text-xs text-muted-foreground">{materials.length} items</span>
+        {data && !['local', 'supabase', 'neon'].includes(data.source) && <span className="text-xs text-warning">Filesystem preview</span>}
+      </PageHeader>
 
       {data?.warnings?.length ? (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -680,30 +668,11 @@ export function MaterialsDashboard() {
         </Card>
       ) : null}
 
-      <section className="grid min-w-0 items-start gap-workspace lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_360px]">
+      <section className="grid min-w-0 items-start gap-workspace lg:grid-cols-[minmax(0,1fr)_280px] 2xl:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="min-w-0 overflow-hidden">
-          <CardHeader className="space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <CardTitle>Cataloged materials</CardTitle>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Materials are grouped by destination and sorted by category. Drag a row
-                  into the purchase request, or click it to edit.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="rounded-md border bg-muted/35 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-                  {materials.length} shown
-                </div>
-                <Button size="sm" onClick={openNewMaterial}>
-                  <Plus className="mr-1.5 h-4 w-4" />
-                  Add item
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid gap-3 md:grid-cols-4">
-              <div className="relative md:col-span-2">
+          <CardHeader className="px-2 py-2">
+            <div className="grid grid-cols-2 items-center gap-1.5 md:grid-cols-[minmax(115px,1fr)_135px_145px_auto]">
+              <div className="relative col-span-2 md:col-span-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={filters.search}
@@ -713,19 +682,19 @@ export function MaterialsDashboard() {
                       search: event.target.value,
                     }))
                   }
-                  placeholder="Search material, part number, equipment or source"
+                  aria-label="Search material, part number, equipment or source" placeholder="Search inventory"
                   className="pl-9"
                 />
               </div>
               <select
-                value={filters.type}
+                aria-label="Filter by category" value={filters.type}
                 onChange={(event) =>
                   setFilters((previous) => ({
                     ...previous,
                     type: event.target.value as FiltersState['type'],
                   }))
                 }
-                className="h-control rounded-md border border-input bg-background px-3 text-sm"
+                className="h-control rounded-md border border-input bg-card px-2 text-xs"
               >
                 <option value="all">All categories</option>
                 {(data?.availableTypes ?? []).map((type) => (
@@ -735,14 +704,14 @@ export function MaterialsDashboard() {
                 ))}
               </select>
               <select
-                value={filters.equipment}
+                aria-label="Filter by destination" value={filters.equipment}
                 onChange={(event) =>
                   setFilters((previous) => ({
                     ...previous,
                     equipment: event.target.value,
                   }))
                 }
-                className="h-control rounded-md border border-input bg-background px-3 text-sm"
+                className="h-control rounded-md border border-input bg-card px-2 text-xs"
               >
                 <option value="all">All destinations</option>
                 {(data?.availableEquipment ?? []).map((equipment) => (
@@ -751,7 +720,6 @@ export function MaterialsDashboard() {
                   </option>
                 ))}
               </select>
-            </div>
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -763,19 +731,20 @@ export function MaterialsDashboard() {
                   }))
                 }
               />
-              Only show low-stock consumables
+              Low stock only
             </label>
+            </div>
           </CardHeader>
           <CardContent className="p-0">
-            <Table className="min-w-[910px] table-fixed" containerClassName="max-h-[calc(100dvh-300px)]">
+            <Table className="min-w-[674px] table-fixed" containerClassName="max-h-[max(260px,calc(100dvh-115px))]">
               <colgroup>
                 <col className="w-[32px]" />
-                <col className="w-[29%]" />
-                <col className="w-[110px]" />
-                <col className="w-[150px]" />
-                <col className="w-[130px]" />
-                <col className="w-[120px]" />
-                <col className="w-[230px]" />
+                <col className="w-auto" />
+                <col className="w-[102px]" />
+                <col className="w-[90px] xl:w-[115px]" />
+                <col className="w-[86px] xl:w-[105px]" />
+                <col className="w-[85px] xl:w-[95px]" />
+                <col className="w-[124px] xl:w-[185px]" />
                 <col className="w-[48px]" />
               </colgroup>
               <TableHeader className="sticky top-0 z-10">
@@ -785,7 +754,7 @@ export function MaterialsDashboard() {
                   <TableHead>Category</TableHead>
                   <TableHead>Destination</TableHead>
                   <TableHead>Part number</TableHead>
-                  <TableHead>Available units</TableHead>
+                  <TableHead className="text-right">Available</TableHead>
                   <TableHead>Stock availability</TableHead>
                   <TableHead aria-label="Add" />
                 </TableRow>
@@ -793,7 +762,7 @@ export function MaterialsDashboard() {
               <TableBody>
                 {materialsQuery.isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-3 text-center text-muted-foreground">
                       Loading materials…
                     </TableCell>
                   </TableRow>
@@ -808,7 +777,7 @@ export function MaterialsDashboard() {
                 {materialGroups.map((group) => (
                   <Fragment key={group.key}>
                     <TableRow className="border-y bg-slate-100/90 hover:bg-slate-100/90 dark:bg-slate-900/90 dark:hover:bg-slate-900/90">
-                      <TableCell colSpan={8} className="px-3 py-2.5">
+                      <TableCell colSpan={8} className="px-2 py-1">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                           <div className="flex items-baseline gap-2">
                             <h3 className="font-display text-sm font-semibold text-foreground">
@@ -857,8 +826,8 @@ export function MaterialsDashboard() {
                           {material.name}
                         </p>
                       </TableCell>
-                      <TableCell className="py-1.5">
-                        <Badge variant="secondary">
+                      <TableCell className="px-1 py-1">
+                        <Badge variant="secondary" className="px-1">
                           {materialTypeLabel[material.material_type]}
                         </Badge>
                       </TableCell>
@@ -872,17 +841,17 @@ export function MaterialsDashboard() {
                           {material.part_number ?? '—'}
                         </p>
                       </TableCell>
-                      <TableCell className="py-1.5 font-mono text-[11px] font-medium tabular-nums">
+                      <TableCell className="py-1 text-right font-mono text-[11px] font-medium tabular-nums">
                         {formatNumber(material.current_stock)}
                         {material.unit ? ` ${material.unit}` : ''}
                       </TableCell>
                       <TableCell className="py-1.5">
-                        <div className="grid min-w-0 grid-cols-[3.5rem_6rem_minmax(0,1fr)] items-center gap-2">
+                        <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] xl:grid-cols-[auto_3rem_minmax(0,1fr)] items-center gap-2">
                           <span className="text-right font-mono text-[11px] tabular-nums text-muted-foreground">
                             min {formatNumber(minimum)}
                           </span>
                           <div
-                            className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                            className="hidden h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800 xl:block"
                             title={`${progress.percentage}% of the working stock target`}
                           >
                             <div
@@ -898,7 +867,7 @@ export function MaterialsDashboard() {
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-1">
+                      <TableCell className="py-0.5">
                         <Button
                           size="icon"
                           variant="ghost"
@@ -936,11 +905,9 @@ export function MaterialsDashboard() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <ShoppingCart className="h-4 w-4 text-primary" />
-              Custom purchase request
+              Purchase request
+              <InlineHelp label="Purchase requests">Drag inventory rows here or use the plus button. Saved requests remain in purchase history.</InlineHelp>
             </CardTitle>
-            <p className="text-xs text-muted-foreground">
-              Drop catalog rows here. Saved requests remain in purchase history.
-            </p>
           </CardHeader>
           <CardContent className="space-y-3">
             <Input
@@ -962,7 +929,7 @@ export function MaterialsDashboard() {
             </select>
             <div
               className={cn(
-                'min-h-24 rounded-md border border-dashed',
+                'rounded-md border',
                 dragActive && 'border-primary'
               )}
             >
@@ -975,24 +942,24 @@ export function MaterialsDashboard() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Material</TableHead>
-                    <TableHead>Qty</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
                     <TableHead>Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {!draftItemsArray.length ? (
                     <TableRow>
-                      <TableCell colSpan={3} className="h-20 whitespace-normal text-center text-muted-foreground">
-                        Drag materials here or use the plus icon.
+                      <TableCell colSpan={3} className="text-center text-muted-foreground">
+                        No items selected
                       </TableCell>
                     </TableRow>
                   ) : null}
                   {draftItemsArray.map((item) => (
                     <TableRow key={item.material.id}>
-                      <TableCell className="whitespace-normal">
-                        <p className="line-clamp-2 font-medium">{item.material.name}</p>
+                      <TableCell className="truncate font-medium" title={item.material.name}>
+                        {item.material.name}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="text-right">
                         {editingQuantityId === item.material.id ? (
                           <Input
                             autoFocus
@@ -1072,7 +1039,7 @@ export function MaterialsDashboard() {
         </CardHeader>
         <CardContent className="p-0">
           <div className="overflow-x-auto">
-            <Table className="min-w-[780px] table-fixed">
+            <Table className="min-w-[780px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Request</TableHead>
@@ -1087,14 +1054,14 @@ export function MaterialsDashboard() {
             <TableBody>
               {!data?.purchaseLists.length ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="py-3 text-center text-muted-foreground">
                     No saved purchase requests yet.
                   </TableCell>
                 </TableRow>
               ) : null}
               {(data?.purchaseLists ?? []).map((list) => (
                 <TableRow key={list.id}>
-                  <TableCell className="font-medium">{list.name}</TableCell>
+                  <TableCell className="max-w-64 truncate font-medium" title={list.name}>{list.name}</TableCell>
                   <TableCell>{list.provider_name ?? '—'}</TableCell>
                   <TableCell>{formatDateTime(list.created_at)}</TableCell>
                   <TableCell className="font-mono">{list.items.length}</TableCell>

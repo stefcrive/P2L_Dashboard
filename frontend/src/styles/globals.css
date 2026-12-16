@@ -15,7 +15,7 @@
     --secondary: 226.67 47.37% 96.27%;
     --secondary-foreground: 233.57 43.75% 12.55%;
     --muted: 226.67 47.37% 96.27%;
-    --muted-foreground: 223.04 18.11% 50.20%;
+    --muted-foreground: 223.04 18.11% 43%;
     --accent: 232.00 100.00% 97.06%;
     --accent-foreground: 248.34 59.22% 50.00%;
     --border: 225.00 44.44% 89.41%;
@@ -30,12 +30,12 @@
     --radius: 6px;
     --chart-grid: #E5EAF4;
     --success-background: #EAF8F1;
-    --app-sidebar-width: 216px;
-    --app-header-height: 68px;
-    --workspace-padding: 16px;
-    --panel-gap: 10px;
-    --panel-padding: 14px;
-    --control-height: 34px;
+    --app-sidebar-width: 176px;
+    --app-header-height: 44px;
+    --workspace-padding: 12px;
+    --panel-gap: 8px;
+    --panel-padding: 10px;
+    --control-height: 32px;
     --table-row-height: 32px;
   }
 
@@ -47,7 +47,7 @@
     --popover: 222 47% 8%;
     --popover-foreground: 210 40% 96%;
     --primary: 250 90% 76%;
-    --primary-foreground: 0 0% 100%;
+    --primary-foreground: 222 47% 8%;
     --secondary: 217 33% 17%;
     --secondary-foreground: 210 40% 96%;
     --muted: 217 33% 17%;
@@ -146,6 +146,7 @@
   }
 
   @media (min-width: 768px) {
+    :root { --app-header-height: 0px; }
     input,
     select,
     textarea {
@@ -182,13 +183,13 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--panel-gap);
-    padding: 8px var(--panel-padding);
+    padding: 6px var(--panel-padding);
   }
 
   .workspace-table {
-    max-height: min(680px, 65dvh);
+    max-height: min(780px, 70dvh);
     overscroll-behavior: contain;
-    scrollbar-gutter: stable;
+    scrollbar-width: thin;
   }
 
   .workspace-table th {
@@ -223,7 +224,7 @@
   }
 
   @media (max-width: 639px) {
-    :root { --workspace-padding: 12px; }
+    :root { --workspace-padding: 8px; }
     .workspace-main :where(input:not([type='checkbox']):not([type='radio']), select, textarea) {
       font-size: 16px;
     }
