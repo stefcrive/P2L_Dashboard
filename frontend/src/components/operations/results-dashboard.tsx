@@ -8,8 +8,16 @@ import {
   useRef,
   useState,
 } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import * as Popover from '@radix-ui/react-popover';
+import { ResultFilter, WorkbookName } from './result-filter';
 import { unpackOptions } from '@/lib/results/options';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import type { PlotParams } from 'react-plotly.js';
 import {
@@ -22,7 +30,10 @@ import {
   FilterX,
   GripHorizontal,
   Rows3,
-  Search,
+  Maximize2,
+  Minimize2,
+  Settings2,
+  SlidersHorizontal,
   RefreshCw,
   Upload,
 } from 'lucide-react';
@@ -114,9 +125,9 @@ type Measurement = {
 type ResultsResponse = {
   resultFiles: ResultFile[];
   measurements: Measurement[];
-  nextId:string|null;
-  revision:string;
-  summary:{files:number; clients:number; species:number};
+  nextId: string | null;
+  revision: string;
+  summary: { files: number; clients: number; species: number };
   measurementCount: number;
   truncated: boolean;
   warnings: string[];
@@ -135,12 +146,6 @@ type ResultOptionsResponse = {
   rows: ResultOptionRow[];
   count: number;
   truncated: boolean;
-};
-
-type FilterOption = {
-  value: string;
-  label: string;
-  count: number;
 };
 
 type PlotAxis = 'primary' | 'secondary';
@@ -169,7 +174,15 @@ const emptyFilters: SearchFilters = {
   resultFileId: [],
 };
 
-const speciesColours = ['#4934CB', '#B7791F', '#8273DE', '#008B78', '#5677A6'];
+// A different cycle from the five line patterns keeps adjacent series distinct.
+const speciesColours = [
+  '#6051D5',
+  '#B7791F',
+  '#8273DE',
+  '#008B78',
+  '#5677A6',
+  '#159EB0',
+];
 const rechartsLineStyles = ['', '6 3', '2 2', '8 3 2 3', '1 3'];
 
 const plotlyLineStyles = [
@@ -201,34 +214,44 @@ async function readJson(response: Response) {
   return payload;
 }
 
-type Cursor = {after:string; revision:string};
-async function fetchResults(filters: SearchFilters,cursor:Cursor|null,signal:AbortSignal): Promise<ResultsResponse> {
+type Cursor = { after: string; revision: string };
+async function fetchResults(
+  filters: SearchFilters,
+  cursor: Cursor | null,
+  signal: AbortSignal
+): Promise<ResultsResponse> {
   const params = new URLSearchParams();
-  if(cursor){
-    params.set('after',cursor.after);
-    params.set('revision',cursor.revision);
+  if (cursor) {
+    params.set('after', cursor.after);
+    params.set('revision', cursor.revision);
   }
   Object.entries(filters).forEach(([key, value]) => {
     value.forEach((item) => params.append(key, item));
   });
   const response = await fetch(
     `/api/results/data${params.size ? `?${params.toString()}` : ''}`,
-    { cache: 'no-store',signal }
+    { cache: 'no-store', signal }
   );
   return readJson(response);
 }
 
 async function fetchResultOptions(): Promise<ResultOptionsResponse> {
-  const data=await readJson(await fetch('/api/results/options?compact=1',{cache:'no-store'}));
-  return data.packed ? {rows:unpackOptions(data.packed),count:data.count,truncated:data.truncated} : data;
+  const data = await readJson(
+    await fetch('/api/results/options?compact=1', { cache: 'no-store' })
+  );
+  return data.packed
+    ? {
+        rows: unpackOptions(data.packed),
+        count: data.count,
+        truncated: data.truncated,
+      }
+    : data;
 }
 
 async function uploadResultFile(file: File) {
   const formData = new FormData();
   formData.set('file', file);
-  return readJson(
-    await postUploadForm('/api/results/upload', formData)
-  );
+  return readJson(await postUploadForm('/api/results/upload', formData));
 }
 
 async function syncResultsFolder() {
@@ -347,131 +370,6 @@ function rowMatchesFilters(
   return true;
 }
 
-function FilterTable({
-  id,
-  label,
-  options,
-  value,
-  onChange,
-  loading = false,
-}: {
-  id: string;
-  label: string;
-  options: FilterOption[];
-  value: string[];
-  onChange: (value: string[]) => void;
-  loading?: boolean;
-}) {
-  const [query, setQuery] = useState('');
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const matchingOptions = options.filter((option) =>
-    option.label.toLocaleLowerCase().includes(normalizedQuery)
-  );
-  const visibleOptions = matchingOptions.slice(0, 80);
-
-  return (
-    <div className="min-w-0 overflow-hidden rounded-md border bg-background">
-      <div className="flex h-8 items-center gap-1 border-b px-2">
-        <h3 className="truncate text-xs font-semibold">{label}</h3>
-        <span className="ml-auto text-[11px] text-muted-foreground">{value.length ? `${value.length}/` : ''}{matchingOptions.length.toLocaleString()}</span>
-        {matchingOptions.length > visibleOptions.length && <InlineHelp label={`More ${label} options`}>Showing the first 80 of {matchingOptions.length.toLocaleString()}. Search to narrow the list.</InlineHelp>}
-        {value.length ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-7 px-2 text-[11px]"
-            onClick={() => onChange([])}
-          >
-            Clear
-          </Button>
-        ) : null}
-      </div>
-      <div className="relative border-b p-1">
-        <Search
-          className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          id={id}
-          aria-label={`Find ${label.toLowerCase()}`}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={`Find ${label.toLocaleLowerCase()}…`}
-          className="h-7 pl-8 text-xs"
-        />
-      </div>
-      <div className="max-h-32 overflow-y-auto" aria-busy={loading}>
-        {loading ? (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-            Loading options…
-          </p>
-        ) : visibleOptions.length ? (
-          <table className="w-full table-fixed text-xs">
-            <colgroup><col className="w-7" /><col /><col className="w-11" /></colgroup>
-            <thead className="sticky top-0 z-10 bg-background shadow-[0_1px_0_hsl(var(--border))]">
-              <tr>
-                <th className="px-2 py-1 text-left font-medium text-muted-foreground">
-                  <span className="sr-only">Include</span>
-                </th>
-                <th className="px-1 py-1 text-left font-medium text-muted-foreground">
-                  Value
-                </th>
-                <th className="px-2 py-1 text-right font-medium text-muted-foreground">
-                  Rows
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleOptions.map((option) => {
-                const selected = value.includes(option.value);
-                return (
-                  <tr
-                    key={option.value}
-                    data-state={selected ? 'selected' : undefined}
-                    className="border-b last:border-0 hover:bg-muted/50 data-[state=selected]:bg-blue-50 dark:data-[state=selected]:bg-blue-950/35"
-                  >
-                    <td className="px-2 py-1">
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() =>
-                          onChange(
-                            selected
-                              ? value.filter((item) => item !== option.value)
-                              : [...value, option.value]
-                          )
-                        }
-                        aria-label={`${selected ? 'Exclude' : 'Include'} ${option.label}`}
-                        className="h-3.5 w-3.5 accent-primary"
-                      />
-                    </td>
-                    <td
-                      className="truncate px-1 py-1 font-medium"
-                      title={option.label}
-                    >
-                      {option.label}
-                    </td>
-                    <td className="px-2 py-1 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {option.count.toLocaleString()}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        ) : (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-            {query
-              ? `No ${label.toLocaleLowerCase()} match “${query}”.`
-              : 'No options available.'}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function SeriesConfigurationTable({
   groups,
   settings,
@@ -485,7 +383,7 @@ function SeriesConfigurationTable({
     return (
       <EmptyState
         title="No plot series available"
-        description="Choose at least one item in the filter tables to build the series list."
+        description="Select a filter to build the series list."
       />
     );
   }
@@ -503,88 +401,88 @@ function SeriesConfigurationTable({
       </TableHeader>
       <TableBody>
         {groups.map(([series, points], index) => {
-            const identifierAxisKind =
-              points[0]?.identifierAxisKind ?? 'categorical';
-            const setting = settings[series] ?? {
-              visible: true,
-              axis: 'primary' as const,
-            };
-            return (
-              <TableRow
-                key={series}
-                data-state={setting.visible ? 'selected' : undefined}
-              >
-                <TableCell>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                      style={{
-                        backgroundColor:
-                          speciesColours[index % speciesColours.length],
-                      }}
-                      aria-hidden="true"
-                    />
-                    <span
-                      className="max-w-80 truncate font-medium"
-                      title={series}
-                    >
-                      {series}
-                    </span>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <StatusPill tone="neutral">
-                    {identifierAxisLabels[identifierAxisKind]}
-                  </StatusPill>
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                  {points.length.toLocaleString()}
-                </TableCell>
-                <TableCell>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={setting.visible ? 'secondary' : 'ghost'}
-                    className="h-7 min-w-20 justify-start px-2 text-[11px]"
-                    onClick={() =>
-                      onChange(series, {
-                        ...setting,
-                        visible: !setting.visible,
-                      })
-                    }
-                    aria-pressed={setting.visible}
+          const identifierAxisKind =
+            points[0]?.identifierAxisKind ?? 'categorical';
+          const setting = settings[series] ?? {
+            visible: true,
+            axis: 'primary' as const,
+          };
+          return (
+            <TableRow
+              key={series}
+              data-state={setting.visible ? 'selected' : undefined}
+            >
+              <TableCell>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                    style={{
+                      backgroundColor:
+                        speciesColours[index % speciesColours.length],
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="max-w-80 truncate font-medium"
+                    title={series}
                   >
-                    {setting.visible ? (
-                      <Eye className="mr-1.5 h-3.5 w-3.5" />
-                    ) : (
-                      <EyeOff className="mr-1.5 h-3.5 w-3.5" />
-                    )}
-                    {setting.visible ? 'Included' : 'Excluded'}
-                  </Button>
-                </TableCell>
-                <TableCell>
-                  <div className="inline-flex rounded-md border bg-background p-0.5">
-                    {(['primary', 'secondary'] as PlotAxis[]).map((axis) => {
-                      return (
-                        <button
-                          key={axis}
-                          type="button"
-                          className={`h-6 rounded px-2 text-[11px] font-medium ${
-                            setting.axis === axis
-                              ? 'bg-primary text-primary-foreground'
-                              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                          }`}
-                          onClick={() => onChange(series, { ...setting, axis })}
-                          aria-pressed={setting.axis === axis}
-                        >
-                          {axis === 'primary' ? 'Shared' : 'Secondary'}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </TableCell>
-              </TableRow>
-            );
+                    {series}
+                  </span>
+                </div>
+              </TableCell>
+              <TableCell>
+                <StatusPill tone="neutral">
+                  {identifierAxisLabels[identifierAxisKind]}
+                </StatusPill>
+              </TableCell>
+              <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                {points.length.toLocaleString()}
+              </TableCell>
+              <TableCell>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={setting.visible ? 'secondary' : 'ghost'}
+                  className="h-7 min-w-20 justify-start px-2 text-[11px]"
+                  onClick={() =>
+                    onChange(series, {
+                      ...setting,
+                      visible: !setting.visible,
+                    })
+                  }
+                  aria-pressed={setting.visible}
+                >
+                  {setting.visible ? (
+                    <Eye className="mr-1.5 h-3.5 w-3.5" />
+                  ) : (
+                    <EyeOff className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  {setting.visible ? 'Included' : 'Excluded'}
+                </Button>
+              </TableCell>
+              <TableCell>
+                <div className="inline-flex rounded-md border bg-background p-0.5">
+                  {(['primary', 'secondary'] as PlotAxis[]).map((axis) => {
+                    return (
+                      <button
+                        key={axis}
+                        type="button"
+                        className={`h-6 rounded px-2 text-[11px] font-medium ${
+                          setting.axis === axis
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                        }`}
+                        onClick={() => onChange(series, { ...setting, axis })}
+                        aria-pressed={setting.axis === axis}
+                      >
+                        {axis === 'primary' ? 'Shared' : 'Secondary'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </TableCell>
+            </TableRow>
+          );
         })}
       </TableBody>
     </Table>
@@ -611,8 +509,7 @@ function buildChartRows(
 ) {
   const rows = new Map<string, ChartRow>();
   groups.forEach(([series, points], seriesIndex) => {
-    const identifierAxisKind =
-      points[0]?.identifierAxisKind ?? 'categorical';
+    const identifierAxisKind = points[0]?.identifierAxisKind ?? 'categorical';
     const setting = settings[series] ?? {
       visible: true,
       axis: 'primary' as const,
@@ -638,13 +535,27 @@ function buildChartRows(
   );
 }
 
-function sampledAxisEntries(labels: Map<number, string>, maximum = 18) {
-  const entries = Array.from(labels.entries()).sort(
-    ([first], [second]) => first - second
-  );
-  if (entries.length <= maximum) return entries;
-  const step = (entries.length - 1) / (maximum - 1);
-  return Array.from({ length: maximum }, (_, index) => entries[Math.round(index * step)]);
+// Numeric sample positions can cluster tightly even when few labels are shown.
+// Reserve space for the endpoints and choose intermediate ticks by pixel distance.
+function sampledAxisEntries(labels: Map<number, string>, pixels: number) {
+  const entries = Array.from(labels.entries()).sort(([a], [b]) => a - b);
+  if (entries.length <= 1) return entries;
+  const [min, max] = sharedXAxisDomain(labels);
+  const position = (x: number) => ((x - min) / (max - min)) * pixels;
+  const halfWidth = (label: string) => Math.max(24, label.length * 3.5 + 6);
+  const last = entries[entries.length - 1];
+  const rightEdge = position(last[0]) - halfWidth(last[1]);
+  const ticks = [entries[0]];
+  let previousEnd = position(entries[0][0]) + halfWidth(entries[0][1]);
+  for (const entry of entries.slice(1, -1)) {
+    const center = position(entry[0]);
+    const radius = halfWidth(entry[1]);
+    if (center - radius < previousEnd || center + radius > rightEdge) continue;
+    ticks.push(entry);
+    previousEnd = center + radius;
+  }
+  if (rightEdge >= previousEnd) ticks.push(last);
+  return ticks;
 }
 
 function sharedXAxisDomain(labels: Map<number, string>): [number, number] {
@@ -686,6 +597,8 @@ function RechartsResultTooltip({
 }
 
 function ChartLegend({
+  open,
+  onToggle,
   groups,
   settings,
   onChange,
@@ -694,6 +607,8 @@ function ChartLegend({
   showSymbols,
   precisionPoint,
 }: {
+  open: boolean;
+  onToggle: () => void;
   groups: Array<[string, ChartPoint[]]>;
   settings: Record<string, SeriesSetting>;
   onChange: (series: string, setting: SeriesSetting) => void;
@@ -702,62 +617,141 @@ function ChartLegend({
   showSymbols: boolean;
   precisionPoint: ChartPoint | null;
 }) {
+  const mixedAxes =
+    new Set(groups.map(([, points]) => points[0].identifierAxisKind)).size > 1;
+
   return (
-    <details className="group min-w-0 rounded-md border bg-card xl:col-span-2">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-panel py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <span>Chart legend</span>
-        <span className="flex items-center gap-2">
-          <span className="text-xs font-normal text-muted-foreground">
-            {groups.length} series
-          </span>
-          <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true" />
-        </span>
-      </summary>
-      <div className="border-t p-panel">
-        <p className="mb-3 text-xs text-muted-foreground">
-          Colours and line patterns identify each series. Select a series to show or hide it.
-        </p>
-        {groups.length ? (
-          <ul className="grid max-h-72 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-            {groups.map(([series], index) => {
-              const setting = settings[series] ?? { visible: true, axis: 'primary' as const };
-              const colour = speciesColours[index % speciesColours.length];
-              const dash = chartLibrary === 'plotly'
-                ? ['', '6 6', '2 3', '6 3 2 3', '12 6'][index % plotlyLineStyles.length]
-                : rechartsLineStyles[index % rechartsLineStyles.length];
-              return (
-                <li key={series} className="min-w-0">
-                  <button
-                    type="button"
-                    className={cn('flex w-full items-start gap-2 rounded-md border px-3 py-2 text-left text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', !setting.visible && 'opacity-50')}
-                    aria-pressed={setting.visible}
-                    aria-label={`${setting.visible ? 'Hide' : 'Show'} ${series}`}
-                    onClick={() => onChange(series, { ...setting, visible: !setting.visible })}
-                  >
-                    <svg width="36" height="16" viewBox="0 0 36 16" className="shrink-0" aria-hidden="true">
-                      {showLine ? <line x1="0" x2="36" y1="8" y2="8" stroke={colour} strokeWidth="1.5" strokeDasharray={dash} /> : null}
-                      {showSymbols ? <circle cx="18" cy="8" r="4" fill={colour} /> : null}
-                    </svg>
-                    <span className={cn('min-w-0 break-words', !setting.visible && 'line-through')}>{series}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : <p className="text-xs text-muted-foreground">Choose data in the filter tables to see its legend.</p>}
-        {precisionPoint ? (
-          <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-            <svg width="36" height="16" viewBox="0 0 36 16" className="shrink-0" aria-hidden="true">
-              <path d="M18 2v12M13 2h10M13 14h10" fill="none" stroke="currentColor" strokeWidth="1.5" />
-              <circle cx="18" cy="8" r="2" fill="currentColor" />
-            </svg>
-            {precisionPoint.species}
-          </p>
-        ) : null}
+    <div className="flex items-start gap-1 px-2 pt-1 text-xs">
+      <div className="flex shrink-0 items-center">
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label="Chart legend"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="gap-1 px-1"
+        >
+          <ChevronDown className={cn('h-3.5 w-3.5', !open && '-rotate-90')} />
+          Legend
+        </Button>
+        <InlineHelp label="About the chart legend">
+          Colours and line patterns identify each series. Select a series to
+          show or hide it. Open Series to see full labels, point counts and axis
+          settings.
+        </InlineHelp>
       </div>
-    </details>
+      {open && (
+        <ul className="flex max-h-[84px] min-w-0 flex-1 flex-wrap gap-x-2 overflow-y-auto overscroll-contain">
+          {groups.map(([series, points], index) => {
+            const { identifier1, identifier2, species, identifierAxisKind } =
+              points[0];
+            const variant =
+              identifierAxisKind === 'numeric' &&
+              numericIdentifier2Variant(identifier2);
+            const label = [
+              species !== 'Unspecified species' && species,
+              identifier1,
+              variant,
+              mixedAxes && identifierAxisKind,
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            const setting = settings[series] ?? {
+              visible: true,
+              axis: 'primary' as const,
+            };
+            const colour = speciesColours[index % speciesColours.length];
+            const dash =
+              chartLibrary === 'plotly'
+                ? ['', '6 6', '2 3', '6 3 2 3', '12 6'][
+                    index % plotlyLineStyles.length
+                  ]
+                : rechartsLineStyles[index % rechartsLineStyles.length];
+            return (
+              <li key={series} className="min-w-0 max-w-full">
+                <button
+                  type="button"
+                  className={cn(
+                    'flex h-7 max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                    !setting.visible && 'text-muted-foreground line-through'
+                  )}
+                  aria-pressed={setting.visible}
+                  aria-label={`${setting.visible ? 'Hide' : 'Show'} ${series}`}
+                  title={series}
+                  onClick={() =>
+                    onChange(series, { ...setting, visible: !setting.visible })
+                  }
+                >
+                  <svg
+                    width="30"
+                    height="16"
+                    viewBox="0 0 30 16"
+                    className={cn('shrink-0', !setting.visible && 'opacity-40')}
+                    aria-hidden="true"
+                  >
+                    {showLine && (
+                      <line
+                        x1="0"
+                        x2="30"
+                        y1="8"
+                        y2="8"
+                        stroke={colour}
+                        strokeWidth="1.5"
+                        strokeDasharray={dash}
+                      />
+                    )}
+                    {showSymbols && (
+                      <circle cx="15" cy="8" r="3.5" fill={colour} />
+                    )}
+                  </svg>
+                  <span className="max-w-64 truncate">{label}</span>
+                </button>
+              </li>
+            );
+          })}
+          {precisionPoint && (
+            <li
+              title={precisionPoint.species}
+              aria-label={precisionPoint.species}
+              className="flex h-7 items-center gap-1 text-muted-foreground"
+            >
+              <svg
+                width="18"
+                height="16"
+                viewBox="0 0 18 16"
+                aria-hidden="true"
+              >
+                <path
+                  d="M9 2v12M4 2h10M4 14h10"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <circle cx="9" cy="8" r="2" fill="currentColor" />
+              </svg>
+              ±{formatNumber(precisionPoint.uncertainty)} ‰
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
   );
 }
+
+type SequenceChartProps = {
+  groups: Array<[string, ChartPoint[]]>;
+  settings: Record<string, SeriesSetting>;
+  layoutMode: PlotLayoutMode;
+  precisionPoint: ChartPoint | null;
+  metric: 'carbon' | 'oxygen';
+  showLine: boolean;
+  showSymbols: boolean;
+  showPrecision: boolean;
+  symbolSize: number;
+  xAxisLabels: Map<IdentifierAxisKind, Map<number, string>>;
+  height: number;
+  width: number;
+};
 
 function PlotlySequenceChart({
   groups,
@@ -770,26 +764,10 @@ function PlotlySequenceChart({
   showPrecision,
   symbolSize,
   xAxisLabels,
-  hasSelection,
   height,
   width,
   dark,
-}: {
-  groups: Array<[string, ChartPoint[]]>;
-  settings: Record<string, SeriesSetting>;
-  layoutMode: PlotLayoutMode;
-  precisionPoint: ChartPoint | null;
-  metric: 'carbon' | 'oxygen';
-  showLine: boolean;
-  showSymbols: boolean;
-  showPrecision: boolean;
-  symbolSize: number;
-  xAxisLabels: Map<IdentifierAxisKind, Map<number, string>>;
-  hasSelection: boolean;
-  height: number;
-  width: number;
-  dark: boolean;
-}) {
+}: SequenceChartProps & { dark: boolean }) {
   const rows = buildChartRows(groups, settings, layoutMode);
   const bottomRows = bottomRowIndices(rows);
   const metricLabel = metric === 'carbon' ? 'δ13C' : 'δ18O';
@@ -896,41 +874,27 @@ function PlotlySequenceChart({
     }
   });
 
-  const emptyMessage = hasSelection
-    ? rows.length
-      ? 'No plottable measurements match these filters.'
-      : 'Every series is excluded. Include a series in the table above.'
-    : 'Select one or more items in the filter tables to plot measurements.';
-  const rowCount = Math.max(rows.length, 1);
-  // A compact default must not compress several independent axes into one row.
-  const plotHeight = Math.max(height, rowCount * 160 + 42 + 56);
+  const rowCount = rows.length;
+  const hasSecondary = rows.some((row) =>
+    row.series.some(({ setting }) => setting.axis === 'secondary')
+  );
+  const margin = { t: 24, r: hasSecondary ? 64 : 22, b: 50, l: 56 };
+  const plotHeight = Math.max(height, rowCount * 180 + margin.t + margin.b);
   const layout: NonNullable<PlotParams['layout']> = {
-    autosize: true,
+    width,
     height: plotHeight,
-    margin: { t: 42, r: 58, b: 56, l: 64 },
+    margin,
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(0,0,0,0)',
     font: { color: dark ? '#b6c3d5' : '#475569', size: 11 },
     hovermode: 'closest',
+    modebar: { color: dark ? '#b6c3d5' : '#475569' },
     showlegend: false,
-    annotations:
-      rows.length === 0
-        ? [
-            {
-              text: emptyMessage,
-              x: 0.5,
-              y: 0.5,
-              xref: 'paper',
-              yref: 'paper',
-              showarrow: false,
-              font: { color: '#697697', size: 12 },
-            },
-          ]
-        : [],
   };
 
+  // Reserve a fixed gap for axis labels even in large stacks.
+  const gap = 56 / (plotHeight - margin.t - margin.b);
   rows.forEach((row, rowIndex) => {
-    const gap = rowCount > 1 ? (layoutMode === 'stacked' ? 0.045 : 0.11) : 0;
     const domainHeight = (1 - gap * (rowCount - 1)) / rowCount;
     const upper = 1 - rowIndex * (domainHeight + gap);
     const lower = Math.max(0, upper - domainHeight);
@@ -945,7 +909,7 @@ function PlotlySequenceChart({
     const secondaryAxisKey = `yaxis${secondaryAxisNumber}`;
     const tickEntries = sampledAxisEntries(
       xAxisLabels.get(row.identifierAxisKind) ?? new Map(),
-      Math.max(3, Math.min(12, Math.floor((width - 122) / 64)))
+      width - margin.l - margin.r
     );
     const axisLabels =
       xAxisLabels.get(row.identifierAxisKind) ?? new Map<number, string>();
@@ -956,13 +920,10 @@ function PlotlySequenceChart({
     const rowHasSecondaryAxis = row.series.some(
       ({ setting }) => setting.axis === 'secondary'
     );
-    const rowLabel =
-      layoutMode === 'stacked'
-        ? (row.series[0]?.series ?? identifierAxisLabels[row.identifierAxisKind])
-        : identifierAxisLabels[row.identifierAxisKind];
     const axes: Record<string, unknown> = {
       [xAxisKey]: {
         title: {
+          standoff: 8,
           text: showSharedXAxis
             ? `Identifier 2 · ${identifierAxisLabels[row.identifierAxisKind]}`
             : '',
@@ -990,8 +951,10 @@ function PlotlySequenceChart({
       },
       [primaryAxisKey]: {
         title: {
+          standoff: 6,
           text: `${metricLabel} (‰ VPDB)`,
         },
+        automargin: true,
         domain: [lower, upper],
         gridcolor: dark ? '#29394f' : '#cbd5e1',
         zerolinecolor: '#94a3b8',
@@ -1004,7 +967,11 @@ function PlotlySequenceChart({
     if (rowHasSecondaryAxis) {
       axes[secondaryAxisKey] = {
         title: {
-          text: `Secondary · ${metricLabel} (‰ VPDB)`,
+          standoff: 6,
+          text:
+            layoutMode === 'stacked'
+              ? metricLabel + ' (‰ VPDB)'
+              : `Secondary · ${metricLabel} (‰ VPDB)`,
         },
         domain: [lower, upper],
         overlaying: primaryAxis,
@@ -1017,19 +984,12 @@ function PlotlySequenceChart({
     Object.assign(layout, axes);
   });
 
-  if (!rows.length) {
-    return (
-      <EmptyState title="No plot series included" description={emptyMessage} />
-    );
-  }
-
   return (
     <Plot
       data={traces}
       layout={layout}
-      config={{ responsive: true, displaylogo: false }}
+      config={{ displaylogo: false }}
       style={{ width: '100%', height: `${plotHeight}px` }}
-      useResizeHandler
     />
   );
 }
@@ -1045,53 +1005,24 @@ function RechartsSequenceChart({
   showPrecision,
   symbolSize,
   xAxisLabels,
-  hasSelection,
   height,
   width,
-}: {
-  groups: Array<[string, ChartPoint[]]>;
-  settings: Record<string, SeriesSetting>;
-  layoutMode: PlotLayoutMode;
-  precisionPoint: ChartPoint | null;
-  metric: 'carbon' | 'oxygen';
-  showLine: boolean;
-  showSymbols: boolean;
-  showPrecision: boolean;
-  symbolSize: number;
-  xAxisLabels: Map<IdentifierAxisKind, Map<number, string>>;
-  hasSelection: boolean;
-  height: number;
-  width: number;
-}) {
+}: SequenceChartProps) {
   const rows = buildChartRows(groups, settings, layoutMode);
   const bottomRows = bottomRowIndices(rows);
   const metricLabel = metric === 'carbon' ? 'δ13C' : 'δ18O';
-  if (!rows.length) {
-    return (
-      <EmptyState
-        title={hasSelection ? 'No plot series included' : 'Choose data to plot'}
-        description={
-          hasSelection
-            ? 'Include at least one series in the table above.'
-            : 'Select one or more items in the filter tables to plot measurements.'
-        }
-      />
-    );
-  }
-
   const rowHeight =
     rows.length === 1
       ? height
-      : Math.max(260, Math.floor((height - (rows.length - 1) * 16) / rows.length));
+      : Math.max(
+          260,
+          Math.floor((height - (rows.length - 1) * 16) / rows.length)
+        );
 
   return (
-    <div className="space-y-4 overflow-y-auto" style={{ height }}>
+    <div className="space-y-3 [&_.recharts-cartesian-axis-tick-value]:fill-muted-foreground [&_.recharts-label]:fill-muted-foreground">
       {rows.map((row, rowIndex) => {
         const labels = xAxisLabels.get(row.identifierAxisKind) ?? new Map();
-        const ticks = sampledAxisEntries(
-          labels,
-          Math.max(3, Math.min(12, Math.floor((width - 150) / 64)))
-        ).map(([value]) => value);
         const showSharedXAxis =
           layoutMode !== 'stacked' ||
           bottomRows.get(row.identifierAxisKind) === rowIndex;
@@ -1105,6 +1036,10 @@ function RechartsSequenceChart({
               ({ setting }) => setting.axis === 'secondary'
             )
         );
+        const ticks = sampledAxisEntries(
+          labels,
+          width - (domainHasSecondary ? 150 : 92)
+        ).map(([value]) => value);
         const rowLabel =
           layoutMode === 'stacked'
             ? (row.series[0]?.series ??
@@ -1127,11 +1062,15 @@ function RechartsSequenceChart({
           rowYMax + rowYPadding,
         ];
         return (
-          <section
-            key={row.key}
-            className="min-w-0 border-b pb-3 last:border-0"
-          >
-            <h4 className="px-2 pt-2 text-xs font-semibold">{rowLabel}</h4>
+          <section key={row.key} className="min-w-0">
+            {layoutMode === 'stacked' && rows.length > 1 && (
+              <h4
+                className="truncate px-2 text-xs font-semibold"
+                title={rowLabel}
+              >
+                {rowLabel}
+              </h4>
+            )}
             <div className="w-full" style={{ height: rowHeight }}>
               <ResponsiveContainer width="100%" height="100%">
                 <ScatterChart
@@ -1141,13 +1080,16 @@ function RechartsSequenceChart({
                       : undefined
                   }
                   margin={{
-                    top: 28,
-                    right: 28,
-                    bottom: showSharedXAxis ? 50 : 12,
-                    left: 14,
+                    top: 14,
+                    right: domainHasSecondary ? 6 : 24,
+                    bottom: 4,
+                    left: 6,
                   }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.32} />
+                  <CartesianGrid
+                    stroke="hsl(var(--border))"
+                    strokeDasharray="3 3"
+                  />
                   <XAxis
                     type="number"
                     dataKey="x"
@@ -1164,7 +1106,7 @@ function RechartsSequenceChart({
                         ? {
                             value: `Identifier 2 · ${identifierAxisLabels[row.identifierAxisKind]}`,
                             position: 'insideBottom',
-                            offset: -34,
+                            offset: 4,
                             fontSize: 11,
                           }
                         : undefined
@@ -1178,7 +1120,7 @@ function RechartsSequenceChart({
                     tick={{ fontSize: 10 }}
                     tickCount={5}
                     tickFormatter={(value) => formatNumber(Number(value), 2)}
-                    width={74}
+                    width={62}
                     label={{
                       value: `${metricLabel} (‰ VPDB)`,
                       angle: -90,
@@ -1196,7 +1138,7 @@ function RechartsSequenceChart({
                     axisLine={hasSecondary}
                     tickCount={5}
                     tickFormatter={(value) => formatNumber(Number(value), 2)}
-                    width={domainHasSecondary ? 86 : 0}
+                    width={domainHasSecondary ? 72 : 0}
                     label={
                       hasSecondary
                         ? {
@@ -1215,6 +1157,7 @@ function RechartsSequenceChart({
                     ({ series, points, seriesIndex, setting }) => (
                       <Scatter
                         key={series}
+                        isAnimationActive={false}
                         name={series}
                         data={points}
                         yAxisId={setting.axis}
@@ -1265,14 +1208,14 @@ function RechartsSequenceChart({
                       name={precisionPoint.species}
                       data={[{ ...precisionPoint, x: firstX }]}
                       yAxisId="primary"
-                      fill="#334155"
+                      fill="hsl(var(--muted-foreground))"
                       legendType="line"
                     >
                       <ErrorBar
                         dataKey="uncertainty"
                         direction="y"
                         width={10}
-                        stroke="#334155"
+                        stroke="hsl(var(--muted-foreground))"
                         strokeWidth={1.5}
                       />
                     </Scatter>
@@ -1318,7 +1261,10 @@ function ResizableTableViewport({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      <div className="[&_.workspace-table]:h-full [&_.workspace-table]:max-h-none" style={{ height }}>
+      <div
+        className="[&_.workspace-table]:max-h-[var(--table-limit)]"
+        style={{ '--table-limit': `${height}px` } as React.CSSProperties}
+      >
         {children}
       </div>
       <div
@@ -1348,15 +1294,19 @@ function ResizableTableViewport({ children }: { children: React.ReactNode }) {
 }
 
 function ResizableChartViewport({
+  expanded,
+  manualHeight,
+  setHeight,
   children,
 }: {
+  expanded: boolean;
+  manualHeight: number | undefined;
+  setHeight: (height: number | undefined) => void;
   children: (height: number, width: number, dark: boolean) => React.ReactNode;
 }) {
-  const defaultHeight = 320;
   const minimumHeight = 260;
   const maximumHeight = 1_200;
-  const [height, setHeight] = useState(defaultHeight);
-  const [width, setWidth] = useState(640);
+  const [{ width, height }, setSize] = useState({ width: 0, height: 0 });
   const [dark, setDark] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef<{ y: number; height: number } | null>(null);
@@ -1364,7 +1314,15 @@ function ResizableChartViewport({
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const measure = () => setWidth(viewport.clientWidth);
+    const measure = () => {
+      const width = viewport.clientWidth;
+      const height = viewport.clientHeight;
+      setSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
+    };
     const updateTheme = () =>
       setDark(document.documentElement.classList.contains('dark'));
     measure();
@@ -1409,50 +1367,53 @@ function ResizableChartViewport({
   }
 
   return (
-    <div className="min-w-0">
-      <div ref={viewportRef} className="min-w-0 overflow-auto" style={{ height }}>
-        {children(height, width, dark)}
-      </div>
+    <>
       <div
-        role="separator"
-        aria-label="Resize results chart"
-        aria-orientation="horizontal"
-        aria-valuemin={minimumHeight}
-        aria-valuemax={maximumHeight}
-        aria-valuenow={height}
-        tabIndex={0}
-        title="Drag to resize the chart. Double-click to reset."
-        onDoubleClick={() => setHeight(defaultHeight)}
-        onPointerDown={startResize}
-        onPointerMove={moveResize}
-        onPointerUp={stopResize}
-        onPointerCancel={stopResize}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            setHeight((value) => clampHeight(value + 40));
-          } else if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            setHeight((value) => clampHeight(value - 40));
-          } else if (event.key === 'Home') {
-            event.preventDefault();
-            setHeight(minimumHeight);
-          } else if (event.key === 'End') {
-            event.preventDefault();
-            setHeight(maximumHeight);
-          }
-        }}
-        className="group grid h-7 touch-none cursor-row-resize place-items-center border-t bg-muted/30 text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        ref={viewportRef}
+        className={cn(
+          'min-w-0 overflow-auto',
+          expanded ? 'min-h-56 flex-1' : 'h-[clamp(320px,60dvh,800px)]'
+        )}
+        style={{ height: expanded ? undefined : manualHeight }}
       >
-        <span className="flex items-center gap-2 text-[11px]">
-          <GripHorizontal
-            className="h-4 w-4 transition-colors group-hover:text-foreground"
-            aria-hidden="true"
-          />
-          Drag to resize · {height}px
-        </span>
+        {width > 0 && height > 0 && children(height, width, dark)}
       </div>
-    </div>
+      {!expanded && (
+        <div
+          role="separator"
+          aria-label="Resize results chart"
+          aria-orientation="horizontal"
+          aria-valuemin={minimumHeight}
+          aria-valuemax={maximumHeight}
+          aria-valuenow={height}
+          tabIndex={0}
+          title="Drag to resize the chart. Double-click to reset."
+          onDoubleClick={() => setHeight(undefined)}
+          onPointerDown={startResize}
+          onPointerMove={moveResize}
+          onPointerUp={stopResize}
+          onPointerCancel={stopResize}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setHeight(clampHeight(height + 40));
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              setHeight(clampHeight(height - 40));
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              setHeight(minimumHeight);
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              setHeight(maximumHeight);
+            }
+          }}
+          className="grid h-5 touch-none cursor-row-resize place-items-center text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <GripHorizontal className="h-4 w-4" aria-hidden="true" />
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1478,15 +1439,22 @@ export function ResultsDashboard() {
   const [showSymbols, setShowSymbols] = useState(true);
   const [showPrecision, setShowPrecision] = useState(true);
   const [symbolSize, setSymbolSize] = useState(3);
-  const [plotSeriesExpanded, setPlotSeriesExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(true);
+  const [chartHeight, setChartHeight] = useState<number>();
+  const maximizeButton = useRef<HTMLButtonElement>(null);
 
-  const [tablePage,setTablePage]=useState(0);
-  useEffect(()=>{setTablePage(0)},[filters]);
+  const [tablePage, setTablePage] = useState(0);
+  useEffect(() => {
+    setTablePage(0);
+  }, [filters]);
   const resultsQuery = useInfiniteQuery({
     queryKey: ['result-register', filters],
-    initialPageParam:null as Cursor|null,
-    queryFn: ({pageParam,signal}) => fetchResults(filters,pageParam,signal),
-    getNextPageParam:(last)=>last.nextId ? {after:last.nextId,revision:last.revision} : undefined,
+    initialPageParam: null as Cursor | null,
+    queryFn: ({ pageParam, signal }) =>
+      fetchResults(filters, pageParam, signal),
+    getNextPageParam: (last) =>
+      last.nextId ? { after: last.nextId, revision: last.revision } : undefined,
     retry: false,
   });
   const optionsQuery = useQuery({
@@ -1537,24 +1505,30 @@ export function ResultsDashboard() {
   });
 
   const data = resultsQuery.data?.pages[0];
-  const resultFiles = useMemo(
-    () => data?.resultFiles ?? [],
-    [data?.resultFiles]
-  );
+  // Every first page contains the full workbook catalogue. Keep the labels
+  // available while a new filter combination is loading.
+  const [catalogue, setCatalogue] = useState<ResultFile[]>([]);
+  useEffect(() => {
+    if (data) setCatalogue(data.resultFiles);
+  }, [data]);
+  const resultFiles = data?.resultFiles ?? catalogue;
   const measurements = useMemo(
-    () => resultsQuery.data?.pages.flatMap(page=>page.measurements) ?? [],
+    () => resultsQuery.data?.pages.flatMap((page) => page.measurements) ?? [],
     [resultsQuery.data]
   );
-  const pageSize=250;
-  const pageIndex=Math.min(tablePage,Math.max(0,Math.ceil(measurements.length/pageSize)-1));
-  const firstRow=pageIndex*pageSize;
-  const lastRow=Math.min(firstRow+pageSize,measurements.length);
-  async function showNextPage(){
-    if(lastRow===measurements.length){
-      const next=await resultsQuery.fetchNextPage();
-      if(next.isError) return;
+  const pageSize = 250;
+  const pageIndex = Math.min(
+    tablePage,
+    Math.max(0, Math.ceil(measurements.length / pageSize) - 1)
+  );
+  const firstRow = pageIndex * pageSize;
+  const lastRow = Math.min(firstRow + pageSize, measurements.length);
+  async function showNextPage() {
+    if (lastRow === measurements.length) {
+      const next = await resultsQuery.fetchNextPage();
+      if (next.isError) return;
     }
-    setTablePage(pageIndex+1);
+    setTablePage(pageIndex + 1);
   }
   const optionRows = useMemo(
     () => optionsQuery.data?.rows ?? [],
@@ -1855,7 +1829,8 @@ export function ResultsDashboard() {
       points.forEach((point) => {
         const axisLabels = labels.get(point.identifierAxisKind);
         const currentLabel = axisLabels?.get(point.x);
-        const currentLength = currentLabel?.replace(/\s+/g, '').length ?? Infinity;
+        const currentLength =
+          currentLabel?.replace(/\s+/g, '').length ?? Infinity;
         const candidateLength = point.identifier2.replace(/\s+/g, '').length;
         if (!currentLabel || candidateLength < currentLength) {
           axisLabels?.set(point.x, point.identifier2);
@@ -1895,10 +1870,284 @@ export function ResultsDashboard() {
         type="checkbox"
         checked={corrected}
         onChange={(event) => setCorrected(event.target.checked)}
-        className="h-3.5 w-3.5 accent-blue-600"
+        className="h-3.5 w-3.5 accent-primary"
+        aria-label="Use corrected values"
       />
-      Use corrected values
+      <span className="hidden sm:inline">Use corrected values</span>
+      <span className="sm:hidden">Corrected</span>
     </label>
+  );
+
+  const visibleSeries = chartGroups.filter(
+    ([series]) => seriesSettings[series]?.visible ?? true
+  ).length;
+  const plotProps = {
+    groups: chartGroups,
+    settings: seriesSettings,
+    layoutMode: plotLayoutMode,
+    precisionPoint,
+    metric,
+    showLine,
+    showSymbols,
+    showPrecision,
+    symbolSize,
+    xAxisLabels,
+  };
+
+  const plot = (
+    <>
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-1.5 py-1.5 sm:gap-x-2 sm:px-panel">
+        <div className="flex items-center gap-0.5">
+          <h2 className="sr-only text-sm font-semibold sm:not-sr-only">
+            Plot builder
+          </h2>
+          <InlineHelp label="About Plot builder">
+            Series with the same Identifier 2 axis combine automatically. Choose
+            Stacked to split them into aligned charts.
+          </InlineHelp>
+        </div>
+        <div
+          className="inline-flex rounded-md border bg-background p-0.5"
+          aria-label="Plot layout"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={plotLayoutMode === 'overlay' ? 'secondary' : 'ghost'}
+            className="h-7 px-2 text-[11px]"
+            onClick={() => setPlotLayoutMode('overlay')}
+            aria-pressed={plotLayoutMode === 'overlay'}
+          >
+            <Axis3D className="mr-1.5 hidden h-3.5 w-3.5 sm:block" />
+            Combined
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={plotLayoutMode === 'stacked' ? 'secondary' : 'ghost'}
+            className="h-7 px-2 text-[11px]"
+            onClick={() => setPlotLayoutMode('stacked')}
+            aria-pressed={plotLayoutMode === 'stacked'}
+          >
+            <Rows3 className="mr-1.5 hidden h-3.5 w-3.5 sm:block" />
+            Stacked
+          </Button>
+        </div>
+        <div className="flex rounded-md border bg-muted/30 p-0.5">
+          <Button
+            size="sm"
+            variant={metric === 'carbon' ? 'secondary' : 'ghost'}
+            className="h-7 px-2 text-[11px]"
+            onClick={() => setMetric('carbon')}
+            aria-pressed={metric === 'carbon'}
+          >
+            δ13C
+          </Button>
+          <Button
+            size="sm"
+            variant={metric === 'oxygen' ? 'secondary' : 'ghost'}
+            className="h-7 px-2 text-[11px]"
+            onClick={() => setMetric('oxygen')}
+            aria-pressed={metric === 'oxygen'}
+          >
+            δ18O
+          </Button>
+        </div>
+
+        {correctedToggle}
+        <div className="ml-auto flex items-center gap-1">
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button size="sm" variant="ghost" className="gap-1.5">
+                <SlidersHorizontal className="hidden h-3.5 w-3.5 sm:block" />
+                Display
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                aria-label="Chart display"
+                align="end"
+                sideOffset={4}
+                collisionPadding={8}
+                className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-56 overflow-auto rounded-md border bg-popover p-2 text-popover-foreground shadow-md"
+              >
+                <label className="flex h-8 items-center gap-2 text-xs">
+                  Chart library
+                  <select
+                    value={chartLibrary}
+                    onChange={(event) =>
+                      setChartLibrary(event.target.value as ChartLibrary)
+                    }
+                    className={cn(
+                      selectClassName,
+                      'ml-auto h-7 w-auto min-w-24 py-0 text-[11px]'
+                    )}
+                  >
+                    <option value="plotly">Plotly</option>
+                    <option value="recharts">Recharts</option>
+                  </select>
+                </label>
+                <label className="flex h-8 items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={showLine}
+                    onChange={(event) => {
+                      setShowLine(event.target.checked);
+                      if (!event.target.checked && !showSymbols) {
+                        setShowSymbols(true);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  Line
+                </label>
+                <label className="flex h-8 items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={showSymbols}
+                    onChange={(event) => {
+                      setShowSymbols(event.target.checked);
+                      if (!event.target.checked && !showLine) {
+                        setShowLine(true);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  Symbols
+                </label>
+                <label className="flex h-8 items-center gap-2 text-xs">
+                  Symbol size
+                  <select
+                    disabled={!showSymbols}
+                    value={symbolSize}
+                    onChange={(event) =>
+                      setSymbolSize(Number(event.target.value))
+                    }
+                    className={cn(
+                      selectClassName,
+                      'ml-auto h-7 w-16 py-0 text-[11px]'
+                    )}
+                  >
+                    {[3, 4, 5, 6, 8, 10].map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex h-8 items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={showPrecision}
+                    onChange={(event) => setShowPrecision(event.target.checked)}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  Standard precision
+                </label>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!chartGroups.length}
+                className="gap-1.5"
+              >
+                <Settings2 className="hidden h-3.5 w-3.5 sm:block" />
+                Series
+                <span className="font-normal tabular-nums text-muted-foreground">
+                  {visibleSeries}/{chartGroups.length}
+                </span>
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                aria-label="Plot series"
+                align="end"
+                sideOffset={4}
+                collisionPadding={8}
+                className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-[min(52rem,calc(100vw-16px))] overflow-auto rounded-md border bg-popover text-popover-foreground shadow-md"
+              >
+                <SeriesConfigurationTable
+                  groups={chartGroups}
+                  settings={seriesSettings}
+                  onChange={updateSeriesSetting}
+                />
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+          <Button
+            ref={expanded ? undefined : maximizeButton}
+            size="icon"
+            variant="ghost"
+            aria-haspopup={expanded ? undefined : 'dialog'}
+            aria-label={expanded ? 'Restore chart' : 'Maximize chart'}
+            title={expanded ? 'Restore chart' : 'Maximize chart'}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? (
+              <Minimize2 className="h-4 w-4" />
+            ) : (
+              <Maximize2 className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+      </div>
+      {chartGroups.length > 0 && (
+        <ChartLegend
+          open={legendOpen}
+          onToggle={() => setLegendOpen(!legendOpen)}
+          groups={chartGroups}
+          settings={seriesSettings}
+          onChange={updateSeriesSetting}
+          chartLibrary={chartLibrary}
+          showLine={showLine}
+          showSymbols={showSymbols}
+          precisionPoint={showPrecision ? precisionPoint : null}
+        />
+      )}
+      {visibleSeries ? (
+        <ResizableChartViewport
+          expanded={expanded}
+          manualHeight={chartHeight}
+          setHeight={setChartHeight}
+        >
+          {(height, width, dark) =>
+            chartLibrary === 'plotly' ? (
+              <PlotlySequenceChart
+                {...plotProps}
+                height={height}
+                width={width}
+                dark={dark}
+              />
+            ) : (
+              <RechartsSequenceChart
+                {...plotProps}
+                height={height}
+                width={width}
+              />
+            )
+          }
+        </ResizableChartViewport>
+      ) : (
+        <EmptyState
+          title={
+            resultsQuery.isPending
+              ? 'Loading measurements'
+              : chartGroups.length
+                ? 'All series hidden'
+                : 'No plottable measurements'
+          }
+          description={
+            chartGroups.length
+              ? 'Show a series using the legend or Series menu.'
+              : 'Check the active filters and isotope.'
+          }
+        />
+      )}
+    </>
   );
 
   return (
@@ -1907,24 +2156,75 @@ export function ResultsDashboard() {
         title="Results"
         actions={
           <>
-          <Button
-            variant="outline"
-            onClick={() => syncMutation.mutate()}
-            disabled={syncMutation.isPending}
-          >
-            <RefreshCw
-              className={`mr-1.5 h-4 w-4 ${syncMutation.isPending ? 'animate-spin' : ''}`}
-            />
-            {process.env.NEXT_PUBLIC_HOSTED === '1' ? 'Process saved workbooks' : 'Process Results folder'}
-          </Button>
-          <Button aria-expanded={showImport} onClick={() => setShowImport(open => !open)}>
-            <Upload className="mr-1.5 h-3.5 w-3.5" />Import workbook
-          </Button>
+            <Button
+              variant="outline"
+              onClick={() => syncMutation.mutate()}
+              disabled={syncMutation.isPending}
+            >
+              <RefreshCw
+                className={`mr-1.5 h-4 w-4 ${syncMutation.isPending ? 'animate-spin' : ''}`}
+              />
+              {process.env.NEXT_PUBLIC_HOSTED === '1'
+                ? 'Process saved workbooks'
+                : 'Process Results folder'}
+            </Button>
+            <Button
+              aria-expanded={showImport}
+              onClick={() => setShowImport((open) => !open)}
+            >
+              <Upload className="mr-1.5 h-3.5 w-3.5" />
+              Import workbook
+            </Button>
           </>
         }
-      />
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="gap-1 px-1.5"
+            aria-expanded={showFilters}
+            aria-label={showFilters ? 'Collapse filters' : 'Expand filters'}
+            onClick={() => setShowFilters(!showFilters)}
+          >
+            Filters
+            {hasChartSelection && (
+              <span className="text-primary">
+                {Object.values(filters).flat().length}
+              </span>
+            )}
+            <ChevronDown
+              className={cn('h-3.5 w-3.5', showFilters && 'rotate-180')}
+            />
+          </Button>
+          <InlineHelp label="About Filters">
+            Search and select multiple values to filter measurements and plot a
+            chart. Counts show available options. Changing a filter resets
+            subsequent filters.
+          </InlineHelp>
+          <span
+            className="ml-1 text-xs tabular-nums text-muted-foreground"
+            title={`${data?.summary.files ?? 0} files · ${data?.summary.clients ?? 0} clients · ${data?.summary.species ?? 0} species`}
+          >
+            {resultsQuery.isPending
+              ? 'Loading…'
+              : `${measurements.length.toLocaleString()} / ${(data?.measurementCount ?? 0).toLocaleString()} loaded`}
+          </span>
+          {resultsQuery.hasNextPage && (
+            <Button
+              size="sm"
+              variant="outline"
+              title="Add the next measurements to the chart and table"
+              disabled={resultsQuery.isFetching}
+              onClick={() => void resultsQuery.fetchNextPage()}
+            >
+              {resultsQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
+            </Button>
+          )}
+        </div>
+      </PageHeader>
 
-      <Toolbar className={showImport ? undefined : "hidden"}>
+      <Toolbar className={showImport ? undefined : 'hidden'}>
         <div className="grid items-center gap-1.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
           <Input
             key={fileInputKey}
@@ -1943,10 +2243,17 @@ export function ResultsDashboard() {
               ? 'Parsing workbook…'
               : 'Upload and import'}
           </Button>
-          <InlineHelp label="About workbook imports">The file name identifies the client. Imports can create a new client and keep the original workbook as a result document.</InlineHelp>
+          <InlineHelp label="About workbook imports">
+            The file name identifies the client. Imports can create a new client
+            and keep the original workbook as a result document.
+          </InlineHelp>
         </div>
       </Toolbar>
-      {status && <div role="status" className="text-xs">{status}</div>}
+      {status && (
+        <div role="status" className="text-xs">
+          {status}
+        </div>
+      )}
 
       {data?.warnings?.map((warning) => (
         <p
@@ -1961,7 +2268,19 @@ export function ResultsDashboard() {
         <EmptyState
           error
           title="The result register could not be loaded"
-          action={<Button variant="outline" onClick={()=>void Promise.all([resultsQuery.refetch(),optionsQuery.refetch()])}>Refresh results</Button>}
+          action={
+            <Button
+              variant="outline"
+              onClick={() =>
+                void Promise.all([
+                  resultsQuery.refetch(),
+                  optionsQuery.refetch(),
+                ])
+              }
+            >
+              Refresh results
+            </Button>
+          }
           description={
             (resultsQuery.error as Error | null)?.message ??
             (optionsQuery.error as Error | null)?.message ??
@@ -1969,370 +2288,285 @@ export function ResultsDashboard() {
           }
         />
       ) : (
-          <div className="grid items-start gap-workspace xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-            <SectionPanel
-              title="Filters"
-              bodyClassName={showFilters ? "p-2" : "hidden"}
-              className="xl:col-span-2"
-              description="Select values to filter measurements and plot a chart. Search within each column to find more options."
-              actions={
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    <span title={`${data?.summary.files??0} files · ${data?.summary.clients??0} clients · ${data?.summary.species??0} species`}>
-                    {measurements.length.toLocaleString()} / {(data?.measurementCount ?? 0).toLocaleString()} loaded
-                    </span>
+        <div className="grid grid-cols-1 gap-workspace">
+          {showFilters && (
+            <div className="grid grid-cols-2 items-center gap-1.5 sm:grid-cols-3 lg:grid-cols-[1.3fr_1.6fr_1fr_1.15fr_1.15fr_auto]">
+              <ResultFilter
+                label="Client"
+                options={clientOptions}
+                value={filters.clientId}
+                onChange={(value) =>
+                  setFilters({
+                    ...emptyFilters,
+                    clientId: value,
+                  })
+                }
+                loading={optionsQuery.isLoading}
+              />
+              <ResultFilter
+                label="Result file"
+                workbook
+                options={fileOptions}
+                value={filters.resultFileId}
+                onChange={(value) =>
+                  setFilters((current) => ({
+                    ...current,
+                    resultFileId: value,
+                    species: [],
+                    identifier1: [],
+                    identifier2: [],
+                  }))
+                }
+                loading={optionsQuery.isLoading}
+              />
+              <ResultFilter
+                label="Species"
+                options={speciesOptions}
+                value={filters.species}
+                onChange={(value) =>
+                  setFilters((current) => ({
+                    ...current,
+                    species: value,
+                    identifier1: [],
+                    identifier2: [],
+                  }))
+                }
+                loading={optionsQuery.isLoading}
+              />
+              <ResultFilter
+                label="Identifier 1"
+                options={identifier1Options}
+                value={filters.identifier1}
+                onChange={(value) =>
+                  setFilters((current) => ({
+                    ...current,
+                    identifier1: value,
+                    identifier2: [],
+                  }))
+                }
+                loading={optionsQuery.isLoading}
+              />
+              <ResultFilter
+                label="Identifier 2"
+                options={identifier2Options}
+                value={filters.identifier2}
+                onChange={(value) =>
+                  setFilters((current) => ({
+                    ...current,
+                    identifier2: value,
+                  }))
+                }
+                loading={optionsQuery.isLoading}
+              />
+
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!hasChartSelection}
+                onClick={clearSearch}
+                className="gap-1.5"
+              >
+                <FilterX className="h-3.5 w-3.5" />
+                Clear filters
+              </Button>
+            </div>
+          )}
+
+          {hasChartSelection && (
+            <Dialog.Root open={expanded} onOpenChange={setExpanded}>
+              <section className="min-w-0 overflow-hidden rounded-lg border bg-card">
+                {!expanded && plot}
+              </section>
+              <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-[69] bg-card" />
+                <Dialog.Content
+                  aria-describedby={undefined}
+                  onCloseAutoFocus={(event) => {
+                    event.preventDefault();
+                    maximizeButton.current?.focus({ preventScroll: true });
+                  }}
+                  className="fixed inset-0 z-[70] flex min-w-0 flex-col overflow-auto bg-card"
+                >
+                  <Dialog.Title className="sr-only">
+                    Maximized results chart
+                  </Dialog.Title>
+                  {expanded && plot}
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          )}
+
+          <SectionPanel
+            id="workbooks"
+            title={`Result files (${filteredResultFiles.length})`}
+            description={`${filteredResultFiles.length} of ${resultFiles.length} parsed workbooks match the active search.`}
+            bodyClassName="p-0"
+          >
+            {filteredResultFiles.length ? (
+              <Table
+                containerClassName="max-h-[min(36dvh,22rem)] max-w-full"
+                className="min-w-[820px]"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>File</TableHead>
+                    <TableHead className="text-right">Size</TableHead>
+                    <TableHead>Client</TableHead>
+                    <TableHead>Analysis series</TableHead>
+                    <TableHead>Date</TableHead>
+                    <TableHead className="text-right">Records</TableHead>
+                    <TableHead className="text-right">IDs</TableHead>
+                    <TableHead className="text-right">Species</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="sticky right-0 z-20 border-l bg-slate-50 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.5)] dark:bg-slate-900">
+                      Actions
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredResultFiles.map((file) => (
+                    <TableRow key={file.id} className="group">
+                      <TableCell>
+                        <div className="flex items-center gap-1.5">
+                          <FileSpreadsheet className="h-4 w-4 shrink-0 text-success" />
+                          <span className="max-w-[clamp(9rem,23vw,34rem)] font-medium">
+                            <WorkbookName
+                              name={
+                                file.source_document?.file_name ??
+                                file.analysis_series
+                              }
+                            />
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {formatFileSize(
+                          file.source_document?.file_size_bytes ?? 0
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {file.client?.name ?? 'Unknown client'}
+                      </TableCell>
+                      <TableCell>{file.analysis_series}</TableCell>
+                      <TableCell className="font-mono tabular-nums">
+                        {file.result_date ?? '—'}
+                      </TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">
+                        {file.row_count.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {file.identifier_1_count}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {file.species_count}
+                      </TableCell>
+                      <TableCell>
+                        <StatusPill
+                          tone={
+                            file.status === 'parsed'
+                              ? 'success'
+                              : file.status === 'warning'
+                                ? 'warning'
+                                : 'danger'
+                          }
+                        >
+                          {file.status}
+                        </StatusPill>
+                      </TableCell>
+                      <TableCell className="sticky right-0 z-10 border-l bg-card shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.5)] group-hover:bg-muted">
+                        <div className="flex gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => exploreFile(file)}
+                          >
+                            Explore
+                          </Button>
+                          {file.source_document ? (
+                            <Button size="sm" variant="ghost" asChild>
+                              <a
+                                href={`/api/client-manager/documents/${file.source_document.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <Download className="mr-1 h-3.5 w-3.5" />
+                                File
+                              </a>
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <EmptyState
+                title={
+                  resultFiles.length
+                    ? 'No result files match'
+                    : 'No result files yet'
+                }
+                description={
+                  resultFiles.length
+                    ? 'Clear or change the dependent search filters.'
+                    : 'Process the Results folder or upload an Excel workbook.'
+                }
+              />
+            )}
+          </SectionPanel>
+
+          <SectionPanel
+            id="measurements"
+            title="Measurement results"
+            actions={
+              measurements.length ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  {!hasChartSelection && correctedToggle}
+                  <span>
+                    {firstRow + 1}–{lastRow} of {data?.measurementCount}
                   </span>
-                  {resultsQuery.hasNextPage && <Button size="sm" variant="outline" title="Add the next measurements to the chart and table" disabled={resultsQuery.isFetching} onClick={()=>void resultsQuery.fetchNextPage()}>{resultsQuery.isFetchingNextPage?'Loading…':'Load more'}</Button>}
                   <Button
-                    type="button"
-                    variant="outline"
                     size="sm"
-                    onClick={clearSearch}
-                    disabled={!hasChartSelection}
+                    variant="outline"
+                    disabled={!pageIndex || resultsQuery.isFetching}
+                    onClick={() => setTablePage(pageIndex - 1)}
                   >
-                    <FilterX className="mr-1.5 h-3.5 w-3.5" />
-                    Clear filters
+                    Previous
                   </Button>
-                  <Button size="sm" variant="ghost" aria-expanded={showFilters} aria-label={showFilters ? 'Collapse filters' : 'Expand filters'} onClick={() => setShowFilters(value => !value)}>
-                    <ChevronDown className={cn('h-4 w-4', showFilters && 'rotate-180')} />
-                  </Button>
-                </div>
-              }
-            >
-              <div className="grid grid-cols-[repeat(5,minmax(176px,1fr))] items-start gap-1.5 overflow-x-auto">
-                <FilterTable
-                  id="result-client-filter"
-                  label="Client"
-                  options={clientOptions}
-                  value={filters.clientId}
-                  onChange={(value) =>
-                    setFilters({
-                      ...emptyFilters,
-                      clientId: value,
-                    })
-                  }
-                  loading={optionsQuery.isLoading}
-                />
-                <FilterTable
-                  id="result-file-filter"
-                  label="Result file"
-                  options={fileOptions}
-                  value={filters.resultFileId}
-                  onChange={(value) =>
-                    setFilters((current) => ({
-                      ...current,
-                      resultFileId: value,
-                      species: [],
-                      identifier1: [],
-                      identifier2: [],
-                    }))
-                  }
-                  loading={optionsQuery.isLoading}
-                />
-                <FilterTable
-                  id="result-species-filter"
-                  label="Species"
-                  options={speciesOptions}
-                  value={filters.species}
-                  onChange={(value) =>
-                    setFilters((current) => ({
-                      ...current,
-                      species: value,
-                      identifier1: [],
-                      identifier2: [],
-                    }))
-                  }
-                  loading={optionsQuery.isLoading}
-                />
-                <FilterTable
-                  id="result-identifier-1-filter"
-                  label="Identifier 1"
-                  options={identifier1Options}
-                  value={filters.identifier1}
-                  onChange={(value) =>
-                    setFilters((current) => ({
-                      ...current,
-                      identifier1: value,
-                      identifier2: [],
-                    }))
-                  }
-                  loading={optionsQuery.isLoading}
-                />
-                <FilterTable
-                  id="result-identifier-2-filter"
-                  label="Identifier 2"
-                  options={identifier2Options}
-                  value={filters.identifier2}
-                  onChange={(value) =>
-                    setFilters((current) => ({
-                      ...current,
-                      identifier2: value,
-                    }))
-                  }
-                  loading={optionsQuery.isLoading}
-                />
-              </div>
-
-            </SectionPanel>
-
-            {hasChartSelection && <>
-            <ChartLegend
-              groups={hasChartSelection ? chartGroups : []}
-              settings={seriesSettings}
-              onChange={updateSeriesSetting}
-              chartLibrary={chartLibrary}
-              showLine={showLine}
-              showSymbols={showSymbols}
-              precisionPoint={hasChartSelection && showPrecision ? precisionPoint : null}
-            />
-
-            <SectionPanel
-              title="Plot builder"
-              description="Series with the same Identifier 2 axis combine automatically, or can be split into aligned charts."
-              actions={
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    Chart library
-                    <select
-                      value={chartLibrary}
-                      onChange={(event) =>
-                        setChartLibrary(event.target.value as ChartLibrary)
-                      }
-                      className={cn(selectClassName, 'h-7 w-auto min-w-24 py-0 text-[11px]')}
-                    >
-                      <option value="plotly">Plotly</option>
-                      <option value="recharts">Recharts</option>
-                    </select>
-                  </label>
-                  <div
-                    className="inline-flex rounded-md border bg-background p-0.5"
-                    aria-label="Plot layout"
-                  >
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={
-                        plotLayoutMode === 'overlay' ? 'secondary' : 'ghost'
-                      }
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setPlotLayoutMode('overlay')}
-                      aria-pressed={plotLayoutMode === 'overlay'}
-                    >
-                      <Axis3D className="mr-1.5 h-3.5 w-3.5" />
-                      Combined
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={
-                        plotLayoutMode === 'stacked' ? 'secondary' : 'ghost'
-                      }
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setPlotLayoutMode('stacked')}
-                      aria-pressed={plotLayoutMode === 'stacked'}
-                    >
-                      <Rows3 className="mr-1.5 h-3.5 w-3.5" />
-                      Stacked charts
-                    </Button>
-                  </div>
-                  <div className="flex rounded-md border bg-muted/30 p-0.5">
-                    <Button
-                      size="sm"
-                      variant={metric === 'carbon' ? 'secondary' : 'ghost'}
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setMetric('carbon')}
-                      aria-pressed={metric === 'carbon'}
-                    >
-                      δ13C
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={metric === 'oxygen' ? 'secondary' : 'ghost'}
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setMetric('oxygen')}
-                      aria-pressed={metric === 'oxygen'}
-                    >
-                      δ18O
-                    </Button>
-                  </div>
-                  {correctedToggle}
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={showLine}
-                      onChange={(event) => {
-                        setShowLine(event.target.checked);
-                        if (!event.target.checked && !showSymbols) {
-                          setShowSymbols(true);
-                        }
-                      }}
-                      className="h-3.5 w-3.5 accent-blue-600"
-                    />
-                    Line
-                  </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={showSymbols}
-                      onChange={(event) => {
-                        setShowSymbols(event.target.checked);
-                        if (!event.target.checked && !showLine) {
-                          setShowLine(true);
-                        }
-                      }}
-                      className="h-3.5 w-3.5 accent-blue-600"
-                    />
-                    Symbols
-                  </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    Symbol size
-                    <select
-                      value={symbolSize}
-                      onChange={(event) =>
-                        setSymbolSize(Number(event.target.value))
-                      }
-                      className={cn(selectClassName, 'h-7 w-16 py-0 text-[11px]')}
-                    >
-                      {[3, 4, 5, 6, 8, 10].map((size) => (
-                        <option key={size} value={size}>
-                          {size}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={showPrecision}
-                      onChange={(event) =>
-                        setShowPrecision(event.target.checked)
-                      }
-                      className="h-3.5 w-3.5 accent-blue-600"
-                    />
-                    Standard precision
-                  </label>
-                </div>
-              }
-            >
-              <div className="space-y-2">
-                <div className="overflow-hidden rounded-md border">
-                  <button
-                    type="button"
-                    className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-50 px-2 py-1.5 text-left transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-slate-900 dark:hover:bg-slate-800"
-                    aria-expanded={plotSeriesExpanded}
-                    aria-controls="plot-series-settings"
-                    onClick={() => setPlotSeriesExpanded((value) => !value)}
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-xs font-semibold">
-                        Plot series
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {hasChartSelection
-                          ? chartGroups.filter(
-                              ([series]) =>
-                                seriesSettings[series]?.visible ?? true
-                            ).length
-                          : 0}{' '}
-                        of {hasChartSelection ? chartGroups.length : 0} included
-                      </span>
-                      <ChevronDown
-                        className={`h-4 w-4 text-muted-foreground transition-transform ${
-                          plotSeriesExpanded ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </button>
-                  {plotSeriesExpanded ? (
-                    <div id="plot-series-settings" className="border-t">
-                      <SeriesConfigurationTable
-                        groups={hasChartSelection ? chartGroups : []}
-                        settings={seriesSettings}
-                        onChange={updateSeriesSetting}
-                      />
-                    </div>
-                  ) : null}
-                </div>
-                <div className="min-w-0 overflow-hidden rounded-md border bg-slate-50/40 dark:bg-slate-950/20">
-                  <ResizableChartViewport>
-                    {(height, width, dark) =>
-                      chartLibrary === 'plotly' ? (
-                        <PlotlySequenceChart
-                          groups={hasChartSelection ? chartGroups : []}
-                          settings={seriesSettings}
-                          layoutMode={plotLayoutMode}
-                          precisionPoint={
-                            hasChartSelection ? precisionPoint : null
-                          }
-                          metric={metric}
-                          showLine={showLine}
-                          showSymbols={showSymbols}
-                          showPrecision={showPrecision}
-                          symbolSize={symbolSize}
-                          xAxisLabels={
-                            hasChartSelection ? xAxisLabels : new Map()
-                          }
-                          hasSelection={hasChartSelection}
-                          height={height}
-                          width={width}
-                          dark={dark}
-                        />
-                      ) : (
-                        <RechartsSequenceChart
-                          groups={hasChartSelection ? chartGroups : []}
-                          settings={seriesSettings}
-                          layoutMode={plotLayoutMode}
-                          precisionPoint={
-                            hasChartSelection ? precisionPoint : null
-                          }
-                          metric={metric}
-                          showLine={showLine}
-                          showSymbols={showSymbols}
-                          showPrecision={showPrecision}
-                          symbolSize={symbolSize}
-                          xAxisLabels={
-                            hasChartSelection ? xAxisLabels : new Map()
-                          }
-                          hasSelection={hasChartSelection}
-                          height={height}
-                          width={width}
-                        />
-                      )
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      resultsQuery.isFetching ||
+                      lastRow >= (data?.measurementCount ?? 0)
                     }
-                  </ResizableChartViewport>
+                    onClick={() => void showNextPage()}
+                  >
+                    Next
+                  </Button>
                 </div>
-              </div>
-            </SectionPanel>
-            </>}
-            <SectionPanel
-              className={!hasChartSelection ? "xl:col-span-2" : undefined}
-              title="Measurement results"
-              actions={measurements.length ? <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                {!hasChartSelection && correctedToggle}
-                <span>{firstRow+1}–{lastRow} of {data?.measurementCount}</span>
-                <Button size="sm" variant="outline" disabled={!pageIndex || resultsQuery.isFetching} onClick={()=>setTablePage(pageIndex-1)}>Previous</Button>
-                <Button size="sm" variant="outline" disabled={resultsQuery.isFetching || lastRow>=(data?.measurementCount??0)} onClick={()=>void showNextPage()}>Next</Button>
-              </div> : undefined}
-              bodyClassName="p-0"
-            >
-              {measurements.length ? (
-                <ResizableTableViewport>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Identifier 1</TableHead>
-                        <TableHead>Identifier 2</TableHead>
-                        <TableHead>Species</TableHead>
-                        <TableHead className="text-right">δ13C</TableHead>
-                        <TableHead className="text-right">δ18O</TableHead>
-                        <TableHead>Source</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {measurements.slice(firstRow,lastRow).map((measurement) => {
+              ) : undefined
+            }
+            bodyClassName="p-0"
+          >
+            {measurements.length ? (
+              <ResizableTableViewport>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Identifier 1</TableHead>
+                      <TableHead>Identifier 2</TableHead>
+                      <TableHead>Species</TableHead>
+                      <TableHead className="text-right">δ13C</TableHead>
+                      <TableHead className="text-right">δ18O</TableHead>
+                      <TableHead>Source</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {measurements
+                      .slice(firstRow, lastRow)
+                      .map((measurement) => {
                         const file = fileById.get(measurement.result_file_id);
                         return (
                           <TableRow key={measurement.id}>
@@ -2365,10 +2599,12 @@ export function ResultsDashboard() {
                                   href={`/api/client-manager/documents/${file.source_document.id}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex max-w-64 items-center gap-1 text-xs font-medium text-primary hover:underline"
+                                  className="inline-flex max-w-[min(38vw,38rem)] min-w-48 items-center gap-1 text-xs font-medium text-primary hover:underline"
                                   title={file.source_document.file_name}
                                 >
-                                  <span className="truncate">{file.source_document.file_name}</span>
+                                  <WorkbookName
+                                    name={file.source_document.file_name}
+                                  />
                                   <Download className="h-3 w-3 shrink-0" />
                                 </a>
                               ) : (
@@ -2381,125 +2617,25 @@ export function ResultsDashboard() {
                           </TableRow>
                         );
                       })}
-                    </TableBody>
-                  </Table>
-                </ResizableTableViewport>
-              ) : (
-                <EmptyState
-                  title={resultsQuery.isPending ? 'Loading measurements' : 'No measurements match'}
-                  description={resultsQuery.isPending ? 'Retrieving results for the selected filters.' : 'Search by Identifier 1, Identifier 2, species, client, or result file.'}
-                />
-              )}
-            </SectionPanel>
-
-            <SectionPanel
-              id="workbooks"
-              title={`Result files (${filteredResultFiles.length})`}
-              className="xl:col-span-2"
-              description={`${filteredResultFiles.length} of ${resultFiles.length} parsed workbooks match the active search.`}
-              bodyClassName="p-0"
-            >
-              {filteredResultFiles.length ? (
-                <Table
-                  containerClassName="max-w-full"
-                  className="min-w-[820px]"
-                >
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>File</TableHead>
-                      <TableHead className="text-right">Size</TableHead>
-                      <TableHead>Client</TableHead>
-                      <TableHead>Analysis series</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead className="text-right">Records</TableHead>
-                      <TableHead className="text-right">IDs</TableHead>
-                      <TableHead className="text-right">Species</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="sticky right-0 z-20 border-l bg-slate-50 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.5)] dark:bg-slate-900">
-                        Actions
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredResultFiles.map((file) => (
-                      <TableRow key={file.id} className="group">
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <FileSpreadsheet className="h-4 w-4 shrink-0 text-success" />
-                            <span className="max-w-60 truncate font-medium" title={file.source_document?.file_name ?? file.analysis_series}>
-                              {file.source_document?.file_name ?? file.analysis_series}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">{formatFileSize(file.source_document?.file_size_bytes ?? 0)}</TableCell>
-                        <TableCell>
-                          {file.client?.name ?? 'Unknown client'}
-                        </TableCell>
-                        <TableCell>{file.analysis_series}</TableCell>
-                        <TableCell className="font-mono tabular-nums">
-                          {file.result_date ?? '—'}
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {file.row_count.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="text-right">{file.identifier_1_count}</TableCell>
-                        <TableCell className="text-right">{file.species_count}</TableCell>
-                        <TableCell>
-                          <StatusPill
-                            tone={
-                              file.status === 'parsed'
-                                ? 'success'
-                                : file.status === 'warning'
-                                  ? 'warning'
-                                  : 'danger'
-                            }
-                          >
-                            {file.status}
-                          </StatusPill>
-                        </TableCell>
-                        <TableCell className="sticky right-0 z-10 border-l bg-card shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.5)] group-hover:bg-muted/50">
-                          <div className="flex gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => exploreFile(file)}
-                            >
-                              Explore
-                            </Button>
-                            {file.source_document ? (
-                              <Button size="sm" variant="ghost" asChild>
-                                <a
-                                  href={`/api/client-manager/documents/${file.source_document.id}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  <Download className="mr-1 h-3.5 w-3.5" />
-                                  File
-                                </a>
-                              </Button>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
                   </TableBody>
                 </Table>
-              ) : (
-                <EmptyState
-                  title={
-                    resultFiles.length
-                      ? 'No result files match'
-                      : 'No result files yet'
-                  }
-                  description={
-                    resultFiles.length
-                      ? 'Clear or change the dependent search filters.'
-                      : 'Process the Results folder or upload an Excel workbook.'
-                  }
-                />
-              )}
-            </SectionPanel>
-          </div>
+              </ResizableTableViewport>
+            ) : (
+              <EmptyState
+                title={
+                  resultsQuery.isPending
+                    ? 'Loading measurements'
+                    : 'No measurements match'
+                }
+                description={
+                  resultsQuery.isPending
+                    ? 'Retrieving results for the selected filters.'
+                    : 'Search by Identifier 1, Identifier 2, species, client, or result file.'
+                }
+              />
+            )}
+          </SectionPanel>
+        </div>
       )}
     </div>
   );
