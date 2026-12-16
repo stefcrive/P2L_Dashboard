@@ -451,9 +451,11 @@ export async function getReviewQueue(options: {
               WHERE r.status = 'skipped'
             )::integer AS skipped_count
      FROM kb.ingestion_jobs j
-     JOIN kb.job_files jf ON jf.job_id = j.id
-     JOIN kb.review_items r
-       ON (jf.source_path = r.source_path OR jf.source_name = r.source_name)
+     JOIN (
+       SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_path)
+       UNION ALL
+       SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_name)
+     ) r ON r.job_id=j.id
      LEFT JOIN kb.engines e ON e.id = j.engine_id
      WHERE j.status <> 'cancelled'
      GROUP BY j.id, j.status, j.stage, j.source_path, e.name,

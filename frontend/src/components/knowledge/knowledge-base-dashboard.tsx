@@ -93,21 +93,13 @@ interface Job {
   chunk_overlap_tokens: number;
   review_count: number;
   pending_review_count: number;
-  files: JobFile[];
-}
-
-interface JobFile {
-  id: string;
-  job_id: string;
-  source_name: string;
-  byte_size: number;
-  status: string;
-  stage: string;
-  message_count: number;
-  chunk_count: number;
-  embedded_chunks: number;
-  warning_count: number;
-  error: string | null;
+  file_count:number;
+  file_bytes:number;
+  file_warnings:number;
+  files_editable:boolean;
+  files_started:boolean;
+  file_error?:string|null;
+  files: Array<{source_name:string; status:string; stage:string}>;
 }
 
 interface Source {
@@ -226,10 +218,7 @@ function approximateTokens(files: File[]) {
 }
 
 function approximateJobTokens(job: Job) {
-  return Math.ceil(
-    job.files.reduce((total, file) => total + Number(file.byte_size ?? 0), 0) /
-      4
-  );
+  return Math.ceil(Number(job.file_bytes)/4);
 }
 
 function embeddingCost(
@@ -320,12 +309,17 @@ export function KnowledgeBaseDashboard({
   const defaultsApplied = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const currentRequest = useRef<AbortController | null>(null);
   const loadOverview = useCallback(async (quiet = false) => {
+    currentRequest.current?.abort();
+    const controller = new AbortController();
+    currentRequest.current = controller;
     if (!quiet) setLoading(true);
     try {
       const data = await responseJson<Overview>(
-        await fetch('/api/knowledge/overview', { cache: 'no-store' })
+        await fetch('/api/knowledge/overview?compact=1', { cache: 'no-store', signal: controller.signal })
       );
+      if (controller.signal.aborted) return;
       setOverview(data);
       setPageError('');
       if (!defaultsApplied.current) {
@@ -342,21 +336,39 @@ export function KnowledgeBaseDashboard({
         defaultsApplied.current = true;
       }
     } catch (error) {
+      if(controller.signal.aborted) return;
       setPageError(
         error instanceof Error
           ? error.message
           : 'Unable to load knowledge base.'
       );
     } finally {
-      if (!quiet) setLoading(false);
+      if(currentRequest.current===controller) {
+        currentRequest.current=null;
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadOverview();
-    const timer = window.setInterval(() => void loadOverview(true), 4_000);
-    return () => window.clearInterval(timer);
+    return () => currentRequest.current?.abort();
   }, [loadOverview]);
+
+  const polling = overview?.jobs.some(job => job.status==='running'||job.status==='queued');
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden && !currentRequest.current && !stepping.current) void loadOverview(true);
+    };
+    window.addEventListener('focus',refresh);
+    document.addEventListener('visibilitychange',refresh);
+    const timer = polling ? window.setInterval(refresh,4000) : undefined;
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus',refresh);
+      document.removeEventListener('visibilitychange',refresh);
+    };
+  }, [polling,loadOverview]);
 
   const activeJob = useMemo(
     () =>
@@ -1291,25 +1303,16 @@ export function KnowledgeBaseDashboard({
                   : 0;
                 const pendingReview =
                   job.status === 'paused' && job.stage === 'clean'
-                    ? job.files.reduce(
-                        (total, file) => total + Number(file.warning_count),
-                        0
-                      )
+                    ? job.file_warnings
                     : 0;
                 const editable =
                   ['queued', 'paused'].includes(job.status) &&
                   settled === 0 &&
-                  job.files.every(
-                    (file) =>
-                      file.status === 'queued' &&
-                      Number(file.message_count) === 0 &&
-                      Number(file.chunk_count) === 0 &&
-                      Number(file.embedded_chunks) === 0
-                  );
+                  job.files_editable;
                 const settingsRestartJob =
                   editable &&
                   (job.stage !== 'queued' ||
-                    job.files.some((file) => file.stage !== 'queued'));
+                    job.files_started);
                 const estimatedTokens = approximateJobTokens(job);
                 const estimatedEnrichmentCost =
                   job.mode === 'enriched'
@@ -1331,7 +1334,7 @@ export function KnowledgeBaseDashboard({
                   Number(job.pending_review_count) || pendingReview;
                 const jobIssue =
                   job.last_error ??
-                  job.files.find((file) => file.error)?.error ??
+                  job.file_error ??
                   null;
                 const fileTitle = [
                   ...job.files
@@ -1340,8 +1343,8 @@ export function KnowledgeBaseDashboard({
                       (file) =>
                         `${file.source_name} · ${file.status}/${file.stage}`
                     ),
-                  ...(job.files.length > 8
-                    ? [`+${job.files.length - 8} more files`]
+                  ...(job.file_count > 8
+                    ? [`+${job.file_count - 8} more files`]
                     : []),
                 ].join('\n');
                 return (
@@ -1785,7 +1788,7 @@ export function KnowledgeBaseDashboard({
       ) : null}
 
       {tab === 'review' ? (
-        <KnowledgeReviewQueue onAddDocuments={() => setTab('processing')} />
+        <KnowledgeReviewQueue onChanged={() => void loadOverview(true)} onAddDocuments={() => setTab('processing')} />
       ) : null}
 
       {tab === 'engines' ? <KnowledgeEnginesManager /> : null}

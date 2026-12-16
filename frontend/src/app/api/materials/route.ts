@@ -1,9 +1,9 @@
+import { atomicWrite, inventoryError } from '@/lib/operations/atomic';
 import { randomUUID } from 'node:crypto';
 
 import { NextResponse } from 'next/server';
 
-import { MATERIAL_TYPES, type MaterialInventoryRow } from '@/lib/materials/types';
-import { getSupabaseAdminClient } from '@/lib/supabase/admin';
+import { MATERIAL_TYPES } from '@/lib/materials/types';
 
 export const runtime = 'nodejs';
 
@@ -65,9 +65,10 @@ export async function POST(request: Request) {
   }
 
   const currentStock = numberOrNull(body.currentStock);
-  const database = getSupabaseAdminClient();
-  const { data, error } = await (database.from('materials_inventory') as any)
-    .insert({
+  if (currentStock === null && body.currentStock !== '' && body.currentStock != null) {
+    return NextResponse.json({error: 'Invalid stock quantity.'}, {status: 400});
+  }
+  const values = {
       normalized_key: normalizedKey(name),
       name,
       part_number: textOrNull(body.partNumber),
@@ -87,35 +88,13 @@ export async function POST(request: Request) {
       source_file: 'Manual catalog entry',
       source_path: 'manual',
       catalog_locked: true,
-    })
-    .select(
-      'id, normalized_key, name, part_number, description, material_type, equipment, quantity_text, suggested_stock, current_stock, minimum_stock, unit, supplier_reference, source_file, source_sheet, source_path, notes, availability_status, unit_cost, currency, storage_location, provider_id, catalog_locked, created_at, updated_at'
-    )
-    .single();
-
-  if (error) {
-    return NextResponse.json(
-      { error: `Unable to add material: ${error.message}` },
-      { status: 500 }
-    );
-  }
-
-  if (currentStock !== null) {
-    await (database.from('material_stock_movements') as any).insert({
-      material_id: data.id,
-      movement_type: 'catalog_create',
-      amount: currentStock,
-      previous_stock: null,
-      new_stock: currentStock,
-      note: 'Initial stock from manual catalog entry.',
+    };
+  try {
+    const material = await atomicWrite('p2l_save_material', {
+      values,
     });
+    return NextResponse.json({message:`${name} added to the catalog.`,material}, {status:201});
+  } catch (error) {
+    return inventoryError(error);
   }
-
-  return NextResponse.json(
-    {
-      message: `${name} added to the catalog.`,
-      material: data as MaterialInventoryRow,
-    },
-    { status: 201 }
-  );
 }

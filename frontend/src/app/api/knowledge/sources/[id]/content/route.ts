@@ -1,5 +1,5 @@
 import { hydrateKnowledgePath } from '@/lib/cloud/knowledge-files';
-import { promises as fs } from 'node:fs';
+import {sourceResponse} from '@/lib/knowledge/source-response';
 import path from 'node:path';
 
 import { NextResponse } from 'next/server';
@@ -24,7 +24,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -49,7 +49,6 @@ export async function GET(
       : path.resolve(config.repositoryRoot, source.source_path);
     await hydrateKnowledgePath(requestedPath);
     const sourcePath = assertPathInsideRepository(requestedPath);
-    const contents = await fs.readFile(sourcePath);
     const extension = path.extname(source.source_name).toLowerCase();
     const disposition = ['.txt', '.md', '.csv', '.tsv', '.pdf'].includes(
       extension
@@ -57,16 +56,13 @@ export async function GET(
       ? 'inline'
       : 'attachment';
 
-    return new NextResponse(Uint8Array.from(contents).buffer, {
-      headers: {
+    return await sourceResponse(sourcePath, request, new Headers({
         'Content-Type': MIME_TYPES[extension] ?? 'application/octet-stream',
         'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(
           source.source_name
         )}`,
-        'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
-      },
-    });
+      }));
   } catch (error) {
     const message =
       error instanceof Error ? error.message : 'Unable to open source file.';

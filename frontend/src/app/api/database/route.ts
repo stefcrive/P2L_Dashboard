@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { storeCloudDocument, readCloudDocument } from '@/lib/cloud/files';
+import { exportDatabase } from '@/lib/cloud/database-export';
+import { PGlite } from '@electric-sql/pglite';
 import { getCloudDatabase } from '@/lib/cloud/database';
 
 import { NextResponse } from 'next/server';
@@ -12,6 +13,7 @@ import {
 import { getApplicationDatabaseSource } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
+export const maxDuration = 300;
 export const dynamic = 'force-dynamic';
 
 const DATA_TABLES = [
@@ -108,22 +110,9 @@ export async function POST() {
   if (getApplicationDatabaseSource() === 'neon') {
     try {
       const database = getCloudDatabase();
-      const snapshot = await database.transaction(async (tx) => {
-        await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-        const { rows: tables } = await tx.query<{ schemaname: string; tablename: string }>("SELECT schemaname, tablename FROM pg_tables WHERE schemaname IN ('public','kb','app_local') ORDER BY schemaname,tablename");
-        const records: Record<string, unknown[]> = {};
-        for (const table of tables) {
-          const quote = (name: string) => '"' + name.replace(/"/g, '""') + '"';
-          records[`${table.schemaname}.${table.tablename}`] = (await tx.query(`SELECT * FROM ${quote(table.schemaname)}.${quote(table.tablename)}`)).rows;
-        }
-        return { format: 'p2l-postgres-logical-export-v1', createdAt: new Date().toISOString(), tables: records };
-      });
-      const bytes = Buffer.from(JSON.stringify(snapshot));
-      const destination = await storeCloudDocument(bytes);
-      const stored = await readCloudDocument(destination);
-      if (!stored || !Buffer.from(stored).equals(bytes)) throw new Error('Backup verification failed.');
-      await database.query("INSERT INTO public.backup_records (system_name,backup_type,status,destination,size_bytes,verified,completed_at,notes) VALUES ('P2L Dashboard','database','completed',$1,$2,true,now(),'Verified logical table export in private Vercel Blob; document blobs remain separately stored.')", [destination, bytes.byteLength]);
-      return NextResponse.json({ source: 'neon', destination, sizeBytes: bytes.byteLength, verified: true });
+      const {destination,sizeBytes}=await exportDatabase();
+      await database.query("INSERT INTO public.backup_records (system_name,backup_type,status,destination,size_bytes,verified,completed_at,notes) VALUES ('P2L Dashboard','database','completed',$1,$2,true,now(),'Verified logical table export in private Vercel Blob; document blobs remain separately stored.')", [destination, sizeBytes]);
+      return NextResponse.json({ source: 'neon', destination, sizeBytes, verified: true });
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : 'Unable to export the hosted database.' }, { status: 500 });
     }
@@ -159,7 +148,15 @@ export async function POST() {
 
     const dump = await database.dumpDataDir('gzip');
     const bytes = Buffer.from(await dump.arrayBuffer());
-    await fs.writeFile(destination, bytes, { flag: 'wx' });
+    await fs.writeFile(destination, bytes, { flag: 'wx',mode:0o600 });
+    const restored=await PGlite.create({loadDataDir:new Blob([new Uint8Array(await fs.readFile(destination))])});
+    try{
+      const {rows}=await restored.query<{valid:boolean}>(`SELECT NOT EXISTS (
+        SELECT 1 FROM public.client_result_files f WHERE f.row_count<>(
+          SELECT count(*) FROM public.result_measurements m WHERE m.result_file_id=f.id AND m.client_id=f.client_id
+        )) AS valid`);
+      if(!rows[0].valid) throw new Error('Restored workbook counts do not agree.');
+    }finally{await restored.close();}
 
     if (backupId) {
       await database.query(

@@ -1242,7 +1242,7 @@ export async function deleteCancelledIngestionJob(jobId: number) {
   });
 }
 
-export async function getKnowledgeOverview() {
+export async function getKnowledgeOverview(compact = false) {
   const database = await getKnowledgeDatabase();
   const config = getKnowledgeConfig();
   const [
@@ -1273,20 +1273,19 @@ export async function getKnowledgeOverview() {
               j.failed_files, j.total_messages, j.total_chunks, j.embedded_chunks,
               j.current_file, j.last_error, j.chunk_target_tokens,
               j.chunk_overlap_tokens, j.created_at, j.heartbeat_at, j.finished_at,
-              (SELECT count(DISTINCT r.id)::integer
-               FROM kb.review_items r
-               JOIN kb.job_files rf ON rf.job_id = j.id
-                 AND (rf.source_path = r.source_path OR rf.source_name = r.source_name)
-              ) AS review_count,
-              (SELECT count(DISTINCT r.id)::integer
-               FROM kb.review_items r
-               JOIN kb.job_files rf ON rf.job_id = j.id
-                 AND (rf.source_path = r.source_path OR rf.source_name = r.source_name)
-               WHERE r.status = 'pending'
-              ) AS pending_review_count
+              coalesce(c.total,0) AS review_count, coalesce(c.pending,0) AS pending_review_count
        FROM kb.ingestion_jobs j
        LEFT JOIN kb.engines e ON e.id = j.engine_id
-       ORDER BY j.created_at DESC LIMIT 20`
+       LEFT JOIN (
+         SELECT m.job_id, count(DISTINCT m.id)::integer AS total,
+           (count(DISTINCT m.id) FILTER (WHERE m.status='pending'))::integer AS pending
+         FROM (
+           SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_name)
+           UNION ALL
+           SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_path)
+         ) m GROUP BY m.job_id
+       ) c ON c.job_id=j.id
+       ORDER BY j.created_at DESC, j.id DESC LIMIT 20`
     ),
     database.query<Record<string, unknown> & { id: string }>(
       `SELECT id::text, source_name, source_path, sha256, byte_size, status,
@@ -1295,12 +1294,23 @@ export async function getKnowledgeOverview() {
        FROM kb.sources ORDER BY updated_at DESC LIMIT 100`
     ),
     database.query<Record<string, unknown> & { job_id: string }>(
+      compact ? `SELECT f.job_id::text, count(*)::int file_count, sum(byte_size)::bigint file_bytes,
+        sum(warning_count)::integer file_warnings,
+        bool_and(status='queued' AND message_count=0 AND chunk_count=0 AND embedded_chunks=0) files_editable,
+        bool_or(stage<>'queued') files_started,
+        (array_agg(error ORDER BY id) FILTER(WHERE error<>''))[1] file_error,
+        json_agg(json_build_object('source_name',source_name,'status',status,'stage',stage)
+          ORDER BY id) FILTER (WHERE pos<=8) files
+        FROM (SELECT f.*, row_number() OVER (PARTITION BY job_id ORDER BY f.id) pos
+              FROM kb.job_files f JOIN
+              (SELECT id FROM kb.ingestion_jobs ORDER BY created_at DESC,id DESC LIMIT 20) recent
+              ON recent.id=f.job_id) f GROUP BY f.job_id` :
       `SELECT f.id::text, f.job_id::text, f.source_name, f.byte_size, f.status, f.stage,
               f.message_count, f.chunk_count, f.embedded_chunks, f.warning_count,
               f.error
        FROM kb.job_files f
        JOIN (
-         SELECT id FROM kb.ingestion_jobs ORDER BY created_at DESC LIMIT 20
+         SELECT id FROM kb.ingestion_jobs ORDER BY created_at DESC,id DESC LIMIT 20
        ) recent ON recent.id = f.job_id
        ORDER BY f.job_id DESC, f.id`
     ),
@@ -1326,9 +1336,9 @@ export async function getKnowledgeOverview() {
     },
     jobs: jobsResult.rows.map((job) => ({
       ...job,
-      files: jobFilesResult.rows.filter(
-        (file) => String(file.job_id) === String(job.id)
-      ),
+      ...(compact ? {files:[],file_count:0,file_bytes:0,file_warnings:0,files_editable:true,files_started:false,
+        ...jobFilesResult.rows.find(file=>file.job_id===job.id)}
+      : {files:jobFilesResult.rows.filter(file=>file.job_id===job.id)}),
     })),
     sources: sourcesResult.rows,
     engines: enginesResult.rows,

@@ -13,6 +13,7 @@ export async function middleware(request: NextRequest) {
   if(cookie && process.env.IRMS_AUTH_URL) {
     try {
       const response=await fetch(`${process.env.IRMS_AUTH_URL}/auth/session`,{headers:{cookie:`irms_session=${cookie.value}`},cache:'no-store'});
+      if(response.status>=500 || response.status===429) return NextResponse.json({error:'The sign-in service is temporarily unavailable.'},{status:503});
       signedIn=response.ok && Boolean((await response.json()).user);
     } catch { return NextResponse.json({error:'The sign-in service could not be reached. Try again.'},{status:503}); }
   }

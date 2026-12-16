@@ -2,7 +2,6 @@ import { readUploadForm } from '@/lib/cloud/upload-form';
 import { NextResponse } from 'next/server';
 
 import {
-  createResultClient,
   importResultFile,
   type ResultClient,
 } from '@/lib/results/importer';
@@ -52,19 +51,17 @@ export async function POST(request: Request) {
       .select('id, name')
       .order('name');
     if (clientsError) throw new Error(clientsError.message);
-    let client = matchExistingResultClient(
+    const client = matchExistingResultClient(
       metadata.clientCandidate,
       (clientRows ?? []) as ResultClient[]
     );
-    if (!client) {
-      client = await createResultClient(metadata.clientCandidate);
-    }
+
 
     const parsed = parseResultWorkbook(bytes, fileName);
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const relativePath = `Results/uploads/${timestamp}-${fileName}`;
     const imported = await importResultFile({
-      client,
+      client: client ?? {name: metadata.clientCandidate},
       bytes,
       metadata,
       parsed,
@@ -75,8 +72,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(
       {
-        message: `${fileName} imported for ${client.name}.`,
-        client,
+        message: `${fileName} imported for ${imported.client.name}.`,
         metadata,
         ...imported,
       },

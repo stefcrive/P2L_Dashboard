@@ -44,6 +44,20 @@ async function getAppliedSchemaVersion(database: PGlite) {
   return Number(result.rows[0]?.version ?? 0);
 }
 
+async function migrate(database: PGlite) {
+  const applied = await getAppliedSchemaVersion(database);
+  if (applied >= LOCAL_APP_SCHEMA_VERSION) return;
+  const atomic = await fs.promises.readFile(
+    path.join(findRepositoryRoot(), 'supabase/migrations/20261215210000_atomic_lab_writes.sql'), 'utf8'
+  );
+  await database.transaction(async (tx) => {
+    if (applied < 14) await tx.exec(LOCAL_APP_SCHEMA_SQL);
+    await tx.exec(atomic);
+    await tx.exec(`INSERT INTO app_local.schema_migrations(version,description)
+      VALUES (15,'Atomic lab writes and import fingerprints') ON CONFLICT DO NOTHING`);
+  });
+}
+
 async function createLocalAppDatabase() {
   const database = await PGlite.create(getLocalAppDatabasePath(), {
     relaxedDurability: false,
@@ -55,10 +69,7 @@ async function createLocalAppDatabase() {
       [types.TIMESTAMPTZ]: String,
     },
   });
-  const appliedSchemaVersion = await getAppliedSchemaVersion(database);
-  if (appliedSchemaVersion < LOCAL_APP_SCHEMA_VERSION) {
-    await database.exec(LOCAL_APP_SCHEMA_SQL);
-  }
+  await migrate(database);
   await seedLabBookHistory(database);
   return database;
 }
@@ -89,12 +100,13 @@ export function getLocalAppDatabase() {
   // idempotent schema when application code introduces a newer schema version
   // so a route cannot keep using a pre-migration PGlite connection.
   if (
+    globalThis.__localAppDatabaseSchemaVersion !== undefined &&
     globalThis.__localAppDatabaseSchemaVersion !== LOCAL_APP_SCHEMA_VERSION &&
     !globalThis.__localAppDatabaseSchemaUpdate
   ) {
     const schemaUpdate = globalThis.__localAppDatabase.then(
       async (database) => {
-        await database.exec(LOCAL_APP_SCHEMA_SQL);
+        await migrate(database);
         await seedLabBookHistory(database);
         globalThis.__localAppDatabaseSchemaVersion = LOCAL_APP_SCHEMA_VERSION;
         return database;

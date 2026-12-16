@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { readUploadForm } from '@/lib/cloud/upload-form';
 
@@ -1010,6 +1011,11 @@ export async function POST(request: Request) {
           args = JSON.parse(call.arguments) as Record<string, unknown>;
         } catch {
           args = {};
+        }
+        if (call.name === 'adjust_material_stock') {
+          // PostgreSQL accepts 32 hexadecimal digits for a UUID. Replaying
+          // this exact tool call must return the original balance.
+          args.request_id = createHash('sha256').update(call.call_id).digest('hex').slice(0, 32);
         }
         const result = await executePlatformTool(call.name, args);
         outputs.push({

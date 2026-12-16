@@ -156,7 +156,6 @@ export function EquipmentPortfolioDashboard() {
         queryClient.invalidateQueries({ queryKey: ['operations', 'assets'] }),
         queryClient.invalidateQueries({ queryKey: ['materials'] }),
         queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
-        queryClient.invalidateQueries({ queryKey: ['operations-header-summary'] }),
       ]);
     },
     onError: (error: Error) => setMessage(error.message),

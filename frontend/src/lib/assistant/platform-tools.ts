@@ -1,3 +1,4 @@
+import { atomicWrite } from '@/lib/operations/atomic';
 import 'server-only';
 
 import { promises as fs } from 'node:fs';
@@ -1238,6 +1239,10 @@ export async function updatePlatformRecord(args: JsonObject) {
       );
     }
   }
+  if (entity === 'material') {
+    const record = await atomicWrite('p2l_save_material', { id, values: fields });
+    return { success: true, action: 'updated', entity, changed_fields: Object.keys(fields), record };
+  }
   const { data, error } = await table.update(fields).eq('id', id).select().single();
   if (error) throw new Error(`Unable to update ${entity}: ${error.message}`);
   if (entity === 'credit_event') {
@@ -1296,6 +1301,8 @@ export async function createPlatformRecord(args: JsonObject) {
     fields.material_type = String(fields.material_type ?? '').trim() || 'other';
     fields.source_file = String(fields.source_file ?? '').trim() || 'Assistant';
     fields.source_path = String(fields.source_path ?? '').trim() || 'assistant';
+    const record = await atomicWrite('p2l_save_material', { values: fields });
+    return { success: true, action: 'created', entity, record };
   }
   if (entity === 'credit_event') {
     const clientId = String(fields.client_id ?? '').trim();
@@ -1635,64 +1642,17 @@ export async function adjustMaterialStock(args: JsonObject) {
     throw new Error('amount must be greater than zero for this action.');
   }
 
-  const supabase = getSupabaseAdminClient();
-  const { data: material, error: loadError } = await supabase
-    .from('materials_inventory')
-    .select('id, name, material_type, current_stock, minimum_stock')
-    .eq('id', materialId)
-    .single();
-  if (loadError) throw new Error(`Unable to load material: ${loadError.message}`);
-
-  const materialsTable = supabase.from('materials_inventory') as any;
-  if (action === 'set_minimum') {
-    const { data, error } = await materialsTable
-      .update({ minimum_stock: amount })
-      .eq('id', materialId)
-      .select()
-      .single();
-    if (error) throw new Error(`Unable to update minimum stock: ${error.message}`);
-    return { success: true, action, record: data };
-  }
-
-  const previousStock = Number((material as any).current_stock ?? 0);
-  let nextStock = amount;
-  if (action === 'consume') nextStock = Math.max(0, previousStock - amount);
-  if (action === 'restock') nextStock = previousStock + amount;
-
-  const { data, error } = await materialsTable
-    .update({ current_stock: nextStock })
-    .eq('id', materialId)
-    .select()
-    .single();
-  if (error) throw new Error(`Unable to update stock: ${error.message}`);
-
-  const movementAmount =
-    action === 'consume'
-      ? -amount
-      : action === 'restock'
-        ? amount
-        : nextStock - previousStock;
-  const movementTable = supabase.from('material_stock_movements') as any;
-  const { error: movementError } = await movementTable.insert({
-    material_id: materialId,
-    movement_type: action,
-    amount: movementAmount,
-    previous_stock: previousStock,
-    new_stock: nextStock,
-    note,
+  const { record, previousStock } = await atomicWrite('p2l_adjust_stock', {
+    materialId, action, amount, note, requestId: args.request_id,
   });
-  if (movementError) {
-    throw new Error(
-      `Stock changed, but the movement log failed: ${movementError.message}`
-    );
-  }
-
   return {
     success: true,
     action,
-    previous_stock: previousStock,
-    current_stock: nextStock,
-    record: data,
+    ...(action === 'set_minimum' ? {} : {
+      previous_stock: previousStock,
+      current_stock: record.current_stock,
+    }),
+    record,
   };
 }
 

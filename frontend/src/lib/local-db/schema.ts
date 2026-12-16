@@ -1,4 +1,4 @@
-export const LOCAL_APP_SCHEMA_VERSION = 14;
+export const LOCAL_APP_SCHEMA_VERSION = 15;
 
 export const LOCAL_APP_SCHEMA_SQL = `
 CREATE SCHEMA IF NOT EXISTS app_local;

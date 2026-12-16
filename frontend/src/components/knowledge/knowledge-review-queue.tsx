@@ -159,9 +159,11 @@ async function responseJson<T>(response: Response): Promise<T> {
 
 export function KnowledgeReviewQueue({
   onAddDocuments,
+  onChanged,
   jobId,
 }: {
   onAddDocuments?: () => void;
+  onChanged?: () => void;
   jobId?: string;
 }) {
   const [queue, setQueue] = useState<ReviewQueueResponse | null>(null);
@@ -297,6 +299,7 @@ export function KnowledgeReviewQueue({
       );
       setSelectedId(null);
       setDetail(null);
+      onChanged?.();
       await loadQueue();
     } catch (saveError) {
       setError(
@@ -339,6 +342,7 @@ export function KnowledgeReviewQueue({
       setSelectedIds(new Set());
       setSelectedId(null);
       setDetail(null);
+      onChanged?.();
       await loadQueue();
     } catch (bulkError) {
       setError(
@@ -361,6 +365,7 @@ export function KnowledgeReviewQueue({
       setStatus('pending');
       setAutoState('');
       setOffset(0);
+      onChanged?.();
       await loadQueue();
     } catch (importError) {
       setError(
@@ -430,6 +435,7 @@ export function KnowledgeReviewQueue({
       setAutoTriaging(false);
       // Refresh the counts without erasing a triage failure that the user
       // still needs to read.
+      onChanged?.();
       await loadQueue({ clearError: false });
     }
   }

@@ -1,54 +1,72 @@
 import { NextResponse } from 'next/server';
-
-import { getSupabaseAdminClient } from '@/lib/supabase/admin';
+import { getLocalAppDatabase } from '@/lib/local-db/db';
+import {
+  getApplicationDatabaseSource,
+  getSupabaseAdminClient,
+} from '@/lib/supabase/admin';
+import { type OptionRow, packOptions } from '@/lib/results/options';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+async function readOptions() {
+  if (getApplicationDatabaseSource() !== 'supabase') {
+    const db = await getLocalAppDatabase();
+    const result =
+      await db.query<OptionRow>(`SELECT r.result_file_id,r.client_id,r.identifier_1,r.identifier_2,r.species,
+      json_build_object('id',c.id,'name',c.name) AS client
+      FROM public.result_measurements r JOIN public.clients c ON c.id=r.client_id
+      ORDER BY r.identifier_1,r.identifier_2_order NULLS LAST,r.id`);
+    return result.rows;
+  }
+  const rows: OptionRow[] = [];
+  let count = 0;
+  do {
+    const {
+      data,
+      error,
+      count: total,
+    } = await getSupabaseAdminClient()
+      .from('result_measurements')
+      .select(
+        'result_file_id, client_id, identifier_1, identifier_2, species, client:clients(id, name)',
+        rows.length === 0 ? { count: 'exact' } : undefined
+      )
+      .order('identifier_1')
+      .order('identifier_2_order', { nullsFirst: false })
+      .order('id')
+      .range(rows.length, rows.length + 999);
+    if (error) throw error;
+    if (!rows.length) count = total ?? data.length;
+    if (!data.length && rows.length < count)
+      throw new Error('Results changed during refresh.');
+    rows.push(...data);
+  } while (rows.length < count);
+  return rows;
+}
+
+export async function GET(request: Request) {
   try {
-    const database = getSupabaseAdminClient();
-    const pageSize = 10_000;
-    const rows: unknown[] = [];
-    let offset = 0;
-    let count = 0;
-
-    // The filter controls need the complete option set. A single 50,000-row
-    // request silently omitted clients whose measurements sorted after that
-    // cutoff, so read the result set in deterministic pages instead.
-    while (true) {
-      const { data, error, count: pageCount } = await database
-        .from('result_measurements')
-        .select(
-          'result_file_id, client_id, identifier_1, identifier_2, species, client:clients(id, name)',
-          offset === 0 ? { count: 'exact' } : undefined
-        )
-        .order('identifier_1', { ascending: true })
-        .order('identifier_2_order', { ascending: true, nullsFirst: false })
-        .range(offset, offset + pageSize - 1);
-      if (error) throw new Error(error.message);
-
-      const page = data ?? [];
-      rows.push(...page);
-      if (offset === 0) count = pageCount ?? page.length;
-      if (page.length < pageSize) break;
-      offset += page.length;
-    }
-
-    return NextResponse.json({
-      rows,
-      count,
-      truncated: count > rows.length,
-    });
-  } catch (error) {
+    const start = performance.now();
+    const rows = await readOptions();
+    const compact = new URL(request.url).searchParams.get('compact') === '1';
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Unable to load result search options.',
+        ...(compact ? { packed: packOptions(rows) } : { rows }),
+        count: rows.length,
+        truncated: false,
       },
-      { status: 500 }
+      {
+        headers: {
+          'Cache-Control': 'no-store',
+          'Server-Timing': `options;dur=${Math.round(performance.now() - start)}`,
+        },
+      }
+    );
+  } catch {
+    return NextResponse.json(
+      { error: 'Unable to load result search options.' },
+      { status: 503 }
     );
   }
 }

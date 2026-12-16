@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useOperationsSummary } from '@/lib/operations/use-summary';
 import { ArrowRight, Database, RefreshCw } from 'lucide-react';
 
 import {
@@ -19,41 +19,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-
-type Summary = {
-  source: 'local' | 'supabase' | 'neon' | 'unavailable';
-  error?: string;
-  pendingResults: number;
-  maintenanceDue: number;
-  lastBackupAt: string | null;
-  metrics: {
-    clients: number;
-    documents: number;
-    results: number;
-    openInvoices: number;
-    outstandingAmount: number;
-    lowStock: number;
-    activeProviders: number;
-    assets: number;
-  };
-  recentActivity: Array<{
-    id: string;
-    kind: 'lab_book' | 'result' | 'invoice';
-    title: string;
-    detail: string;
-    status: string;
-    occurredAt: string;
-  }>;
-};
-
-async function fetchSummary(): Promise<Summary> {
-  const response = await fetch('/api/operations/summary', {
-    cache: 'no-store',
-  });
-  if (!response.ok)
-    throw new Error('The operations summary could not be loaded.');
-  return response.json();
-}
 
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat('en-GB', {
@@ -77,17 +42,18 @@ function statusTone(
 }
 
 export function OverviewDashboard() {
-  const summaryQuery = useQuery({
-    queryKey: ['operations-summary'],
-    queryFn: fetchSummary,
-    refetchInterval: 60_000,
-    retry: false,
-  });
+  const summaryQuery = useOperationsSummary(true);
   const summary = summaryQuery.data;
   const metrics = summary?.metrics;
-  if (summaryQuery.isPending) return <div role="status" className="rounded-md border bg-card p-4 text-muted-foreground">Loading laboratory operations…</div>;
 
   const workQueue = [
+    {
+      label: 'Imported workbooks',
+      value: metrics?.workbooks ?? 0,
+      href: '/results',
+      detail: `${(metrics?.measurements ?? 0).toLocaleString()} measurements`,
+      tone: 'primary',
+    },
     {
       label: 'Draft results',
       value: summary?.pendingResults ?? 0,
@@ -118,7 +84,7 @@ export function OverviewDashboard() {
     },
   ] as const;
 
-  if (summaryQuery.isPending || summaryQuery.isError) {
+  if (!summary && (summaryQuery.isPending || summaryQuery.isError)) {
     return (
       <div className="space-y-workspace">
         <PageHeader eyebrow="Laboratory operations" title="Operations overview" />
@@ -158,6 +124,7 @@ export function OverviewDashboard() {
         }
       />
 
+      {summaryQuery.isRefetchError && <div role="alert" className="text-xs text-warning">Refresh failed · Last updated {formatDateTime(new Date(summaryQuery.dataUpdatedAt).toISOString())}</div>}
       {summary?.source === 'unavailable' ? (
         <EmptyState
           error
@@ -197,7 +164,7 @@ export function OverviewDashboard() {
                       }`}
                       aria-hidden="true"
                     />
-                    <span className="min-w-0 flex-1">
+                    <span title={item.detail} className="min-w-0 flex-1">
                       <span className="flex items-baseline justify-between gap-3">
                         <span className="text-xs font-semibold">
                           {item.label}
@@ -206,9 +173,7 @@ export function OverviewDashboard() {
                           {item.value}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-                        {item.detail}
-                      </span>
+
                     </span>
                     <ArrowRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-primary" />
                   </Link>
@@ -236,10 +201,7 @@ export function OverviewDashboard() {
                   {summary.recentActivity.map((activity) => (
                     <TableRow key={activity.id}>
                       <TableCell>
-                        <p className="font-medium">{activity.title}</p>
-                        <p className="text-[11px] text-muted-foreground">
-                          {activity.detail}
-                        </p>
+                        <span className="block max-w-[28ch] truncate font-medium" title={activity.detail}>{activity.title}</span>
                       </TableCell>
                       <TableCell className="capitalize">
                         {activity.kind.replace('_', ' ')}

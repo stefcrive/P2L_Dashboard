@@ -1,6 +1,7 @@
+import { atomicWrite, inventoryError } from '@/lib/operations/atomic';
 import { NextResponse } from 'next/server';
 
-import { MATERIAL_TYPES, type MaterialInventoryRow } from '@/lib/materials/types';
+import { MATERIAL_TYPES } from '@/lib/materials/types';
 import { getSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
@@ -51,18 +52,11 @@ export async function PATCH(request: Request, { params: paramsPromise }: RouteCo
     return NextResponse.json({ error: 'Currency must use a three-letter code.' }, { status: 400 });
   }
 
-  const database = getSupabaseAdminClient();
-  const { data: previous, error: readError } = await database
-    .from('materials_inventory')
-    .select('id, current_stock, name')
-    .eq('id', params.id)
-    .single();
-  if (readError || !previous) {
-    return NextResponse.json({ error: 'Material not found.' }, { status: 404 });
-  }
-
   const currentStock = numberOrNull(body.currentStock);
-  const update = {
+  if (currentStock === null && body.currentStock !== '' && body.currentStock != null) {
+    return NextResponse.json({error: 'Invalid stock quantity.'}, {status: 400});
+  }
+  const values = {
     name,
     part_number: textOrNull(body.partNumber),
     description: textOrNull(body.description),
@@ -80,36 +74,14 @@ export async function PATCH(request: Request, { params: paramsPromise }: RouteCo
     notes: textOrNull(body.notes),
     catalog_locked: true,
   };
-
-  const { data, error } = await (database.from('materials_inventory') as any)
-    .update(update)
-    .eq('id', params.id)
-    .select(
-      'id, normalized_key, name, part_number, description, material_type, equipment, quantity_text, suggested_stock, current_stock, minimum_stock, unit, supplier_reference, source_file, source_sheet, source_path, notes, availability_status, unit_cost, currency, storage_location, provider_id, catalog_locked, created_at, updated_at'
-    )
-    .single();
-  if (error) {
-    return NextResponse.json(
-      { error: `Unable to update material: ${error.message}` },
-      { status: 500 }
-    );
-  }
-
-  if (previous.current_stock !== currentStock) {
-    await (database.from('material_stock_movements') as any).insert({
-      material_id: params.id,
-      movement_type: 'catalog_edit',
-      amount: currentStock === null ? 0 : currentStock - Number(previous.current_stock ?? 0),
-      previous_stock: previous.current_stock,
-      new_stock: currentStock,
-      note: 'Updated from material record.',
+  try {
+    const material = await atomicWrite('p2l_save_material', {
+      id: params.id, expectedStock: body.expectedStock, values,
     });
+    return NextResponse.json({message:`${name} updated.`,material});
+  } catch (error) {
+    return inventoryError(error);
   }
-
-  return NextResponse.json({
-    message: `${name} updated.`,
-    material: data as MaterialInventoryRow,
-  });
 }
 
 export async function DELETE(_request: Request, { params: paramsPromise }: RouteContext) {

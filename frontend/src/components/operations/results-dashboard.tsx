@@ -8,7 +8,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { unpackOptions } from '@/lib/results/options';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import type { PlotParams } from 'react-plotly.js';
 import {
@@ -112,6 +113,9 @@ type Measurement = {
 type ResultsResponse = {
   resultFiles: ResultFile[];
   measurements: Measurement[];
+  nextId:string|null;
+  revision:string;
+  summary:{files:number; clients:number; species:number};
   measurementCount: number;
   truncated: boolean;
   warnings: string[];
@@ -196,24 +200,26 @@ async function readJson(response: Response) {
   return payload;
 }
 
-async function fetchResults(filters: SearchFilters): Promise<ResultsResponse> {
+type Cursor = {after:string; revision:string};
+async function fetchResults(filters: SearchFilters,cursor:Cursor|null,signal:AbortSignal): Promise<ResultsResponse> {
   const params = new URLSearchParams();
+  if(cursor){
+    params.set('after',cursor.after);
+    params.set('revision',cursor.revision);
+  }
   Object.entries(filters).forEach(([key, value]) => {
     value.forEach((item) => params.append(key, item));
   });
   const response = await fetch(
     `/api/results/data${params.size ? `?${params.toString()}` : ''}`,
-    { cache: 'no-store' }
+    { cache: 'no-store',signal }
   );
   return readJson(response);
 }
 
 async function fetchResultOptions(): Promise<ResultOptionsResponse> {
-  return readJson(
-    await fetch('/api/results/options', {
-      cache: 'no-store',
-    })
-  );
+  const data=await readJson(await fetch('/api/results/options?compact=1',{cache:'no-store'}));
+  return data.packed ? {rows:unpackOptions(data.packed),count:data.count,truncated:data.truncated} : data;
 }
 
 async function uploadResultFile(file: File) {
@@ -1482,9 +1488,13 @@ export function ResultsDashboard() {
   const [symbolSize, setSymbolSize] = useState(3);
   const [plotSeriesExpanded, setPlotSeriesExpanded] = useState(false);
 
-  const resultsQuery = useQuery({
+  const [tablePage,setTablePage]=useState(0);
+  useEffect(()=>{setTablePage(0)},[filters]);
+  const resultsQuery = useInfiniteQuery({
     queryKey: ['result-register', filters],
-    queryFn: () => fetchResults(filters),
+    initialPageParam:null as Cursor|null,
+    queryFn: ({pageParam,signal}) => fetchResults(filters,pageParam,signal),
+    getNextPageParam:(last)=>last.nextId ? {after:last.nextId,revision:last.revision} : undefined,
     retry: false,
   });
   const optionsQuery = useQuery({
@@ -1507,7 +1517,7 @@ export function ResultsDashboard() {
         }),
         queryClient.invalidateQueries({ queryKey: ['client-manager'] }),
         queryClient.invalidateQueries({
-          queryKey: ['operations-header-summary'],
+          queryKey: ['operations-summary'],
         }),
       ]);
     },
@@ -1528,20 +1538,32 @@ export function ResultsDashboard() {
           queryKey: ['result-register-options'],
         }),
         queryClient.invalidateQueries({ queryKey: ['client-manager'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
       ]);
     },
     onError: (error: Error) => setStatus(error.message),
   });
 
-  const data = resultsQuery.data;
+  const data = resultsQuery.data?.pages[0];
   const resultFiles = useMemo(
     () => data?.resultFiles ?? [],
     [data?.resultFiles]
   );
   const measurements = useMemo(
-    () => data?.measurements ?? [],
-    [data?.measurements]
+    () => resultsQuery.data?.pages.flatMap(page=>page.measurements) ?? [],
+    [resultsQuery.data]
   );
+  const pageSize=250;
+  const pageIndex=Math.min(tablePage,Math.max(0,Math.ceil(measurements.length/pageSize)-1));
+  const firstRow=pageIndex*pageSize;
+  const lastRow=Math.min(firstRow+pageSize,measurements.length);
+  async function showNextPage(){
+    if(lastRow===measurements.length){
+      const next=await resultsQuery.fetchNextPage();
+      if(next.isError) return;
+    }
+    setTablePage(pageIndex+1);
+  }
   const optionRows = useMemo(
     () => optionsQuery.data?.rows ?? [],
     [optionsQuery.data?.rows]
@@ -1942,6 +1964,7 @@ export function ResultsDashboard() {
         <EmptyState
           error
           title="The result register could not be loaded"
+          action={<Button variant="outline" onClick={()=>void Promise.all([resultsQuery.refetch(),optionsQuery.refetch()])}>Refresh results</Button>}
           description={
             (resultsQuery.error as Error | null)?.message ??
             (optionsQuery.error as Error | null)?.message ??
@@ -1957,8 +1980,11 @@ export function ResultsDashboard() {
               actions={
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {(data?.measurementCount ?? 0).toLocaleString()} matches
+                    <span title={`${data?.summary.files??0} files · ${data?.summary.clients??0} clients · ${data?.summary.species??0} species`}>
+                    {measurements.length.toLocaleString()} / {(data?.measurementCount ?? 0).toLocaleString()} matches loaded
+                    </span>
                   </span>
+                  {resultsQuery.hasNextPage && <Button size="sm" variant="outline" title="Add the next measurements to the chart and table" disabled={resultsQuery.isFetching} onClick={()=>void resultsQuery.fetchNextPage()}>{resultsQuery.isFetchingNextPage?'Loading…':'Load more'}</Button>}
                   <Button
                     type="button"
                     variant="outline"
@@ -2045,12 +2071,7 @@ export function ResultsDashboard() {
                   loading={optionsQuery.isLoading}
                 />
               </div>
-              {data?.truncated ? (
-                <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
-                  The measurement preview is limited to 1,000 rows. Refine the
-                  tables to narrow the result set.
-                </p>
-              ) : null}
+
             </SectionPanel>
 
             <ChartLegend
@@ -2298,7 +2319,11 @@ export function ResultsDashboard() {
             </SectionPanel>
             <SectionPanel
               title="Measurement results"
-              description={`${Math.min(measurements.length, 300)} rows shown with source-file provenance.`}
+              actions={measurements.length ? <div className="flex items-center gap-2 text-xs tabular-nums">
+                <span>{firstRow+1}–{lastRow} of {data?.measurementCount}</span>
+                <Button size="sm" variant="outline" disabled={!pageIndex || resultsQuery.isFetching} onClick={()=>setTablePage(pageIndex-1)}>Previous</Button>
+                <Button size="sm" variant="outline" disabled={resultsQuery.isFetching || lastRow>=(data?.measurementCount??0)} onClick={()=>void showNextPage()}>Next</Button>
+              </div> : undefined}
               bodyClassName="p-0"
             >
               {measurements.length ? (
@@ -2315,7 +2340,7 @@ export function ResultsDashboard() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {measurements.slice(0, 300).map((measurement) => {
+                      {measurements.slice(firstRow,lastRow).map((measurement) => {
                         const file = fileById.get(measurement.result_file_id);
                         return (
                           <TableRow key={measurement.id}>

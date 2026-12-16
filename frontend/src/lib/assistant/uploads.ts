@@ -203,15 +203,11 @@ export async function importAssistantResultUpload(args: Record<string, unknown>)
     relativePath,
     absolutePath: `database://${relativePath}`,
     storageOrigin: 'upload',
+    assistantUploadId: uploadId,
   });
-  await getSupabaseAdminClient()
-    .from('assistant_uploads')
-    .update({ attached_document_id: imported.documentId })
-    .eq('id', uploadId);
   return {
     success: true,
     action: 'imported_result_upload',
-    client,
     fileName: upload.fileName,
     ...imported,
   };

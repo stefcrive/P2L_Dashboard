@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownToLine,
   CalendarDays,
@@ -687,9 +687,13 @@ export function QueueDashboard() {
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [message, setMessage] = useState('');
 
+  const mutations = useIsMutating();
+  const pauseRefresh = Boolean(mutations || calendarDrag || draggedQueueId || dragSelection);
   const queueQuery = useQuery({
     queryKey: ['sample-queue'],
     queryFn: fetchQueue,
+    refetchInterval: pauseRefresh ? false : 60_000,
+    refetchOnWindowFocus: pauseRefresh ? false : 'always',
     retry: false,
   });
   const clientsQuery = useQuery({
@@ -712,7 +716,7 @@ export function QueueDashboard() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sample-queue'] }),
       queryClient.invalidateQueries({ queryKey: ['operations', 'lab-book'] }),
-      queryClient.invalidateQueries({ queryKey: ['operations-header-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
     ]);
   };
 

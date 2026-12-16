@@ -625,7 +625,7 @@ export function FinanceDashboard({
           }),
           queryClient.invalidateQueries({ queryKey: ['client-manager'] }),
           queryClient.invalidateQueries({
-            queryKey: ['operations-header-summary'],
+            queryKey: ['operations-summary'],
           }),
         ]);
       }

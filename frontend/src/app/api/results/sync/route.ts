@@ -7,7 +7,7 @@ import path from 'node:path';
 import { NextResponse } from 'next/server';
 
 import {
-  createResultClient,
+  RESULT_PARSER_VERSION,
   importResultFile,
   type ResultClient,
 } from '@/lib/results/importer';
@@ -54,13 +54,14 @@ export async function POST(request: Request) {
       )
     );
     const database = getSupabaseAdminClient();
-    const [{ data: clientRows, error: clientsError }, { data: documentRows }] =
+    const [{ data: clientRows, error: clientsError }, { data: documentRows, error: documentsError }] =
       await Promise.all([
         database.from('clients').select('id, name').order('name'),
         database
           .from('client_documents')
           .select('id, relative_path, content_sha256, storage_origin'),
       ]);
+    if (documentsError) throw new Error(documentsError.message);
     if (clientsError) throw new Error(clientsError.message);
 
     const clients = [...((clientRows ?? []) as ResultClient[])];
@@ -70,9 +71,11 @@ export async function POST(request: Request) {
         document,
       ])
     );
-    const { data: existingResultRows } = await database
-      .from('client_result_files')
-      .select('source_document_id');
+    const { data: existingResultRows, error: registeredError } = await database
+      .from('p2l_complete_imports')
+      .select('source_document_id')
+      .eq('parser_version', RESULT_PARSER_VERSION);
+    if (registeredError) throw new Error(registeredError.message);
     const registeredDocumentIds = new Set(
       (existingResultRows ?? []).map(
         (resultFile: { source_document_id: string }) =>
@@ -110,15 +113,10 @@ export async function POST(request: Request) {
           canonicalNames.get(
             normalizeResultClientIdentity(metadata.clientCandidate)
           ) ?? metadata.clientCandidate;
-        let client = matchExistingResultClient(canonicalCandidate, clients);
-        if (!client) {
-          client = await createResultClient(canonicalCandidate);
-          clients.push(client);
-        }
-
+        const client = matchExistingResultClient(canonicalCandidate, clients);
         const parsed = parseResultWorkbook(bytes, fileName);
         const imported = await importResultFile({
-          client,
+          client: client ?? {name: canonicalCandidate},
           bytes,
           metadata: {
             ...metadata,
@@ -129,6 +127,7 @@ export async function POST(request: Request) {
           absolutePath,
           storageOrigin: 'folder',
         });
+        if (!client) clients.push(imported.client);
         importedFiles += 1;
         importedRows += imported.rowCount;
         warnings.push(...imported.warnings);

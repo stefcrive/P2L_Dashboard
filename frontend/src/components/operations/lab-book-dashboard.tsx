@@ -398,9 +398,6 @@ export function LabBookDashboard() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['operations', 'lab-book'] }),
       queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
-      queryClient.invalidateQueries({
-        queryKey: ['operations-header-summary'],
-      }),
     ]);
   };
 
@@ -1864,9 +1861,6 @@ function EquipmentView({
         }),
         queryClient.invalidateQueries({ queryKey: ['operations', 'lab-book'] }),
         queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
-        queryClient.invalidateQueries({
-          queryKey: ['operations-header-summary'],
-        }),
       ]);
     },
     onError: (error: Error) => setMessage(error.message),

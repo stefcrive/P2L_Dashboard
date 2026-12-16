@@ -4,7 +4,7 @@ import Link from 'next/link';
 import type { Route } from 'next';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useOperationsSummary } from '@/lib/operations/use-summary';
 import {
   ListOrdered,
   BookOpenCheck,
@@ -35,40 +35,8 @@ const navigation = [
   { href: '/settings', label: 'Settings', icon: Settings },
 ] as const;
 
-type HeaderSummary = {
-  source: 'local' | 'supabase' | 'neon' | 'unavailable';
-  pendingResults: number;
-  maintenanceDue: number;
-  lastBackupAt: string | null;
-};
-
-type DatabaseReadiness = {
-  ready: true;
-  source: 'local' | 'supabase' | 'neon';
-};
-
-async function fetchDatabaseReadiness(): Promise<DatabaseReadiness> {
-  const response = await fetch('/api/database/ready', {
-    cache: 'no-store',
-  });
-  if (!response.ok) {
-    throw new Error('Database unavailable');
-  }
-  return response.json();
-}
-
-async function fetchHeaderSummary(): Promise<HeaderSummary> {
-  const response = await fetch('/api/operations/summary', {
-    cache: 'no-store',
-  });
-  if (!response.ok) {
-    throw new Error('Local database unavailable');
-  }
-  return response.json();
-}
-
 function formatBackupAge(value: string | null | undefined) {
-  if (!value) return 'No backup';
+  if (!value) return '—';
   const deltaMs = Date.now() - new Date(value).getTime();
   const hours = Math.max(0, Math.round(deltaMs / 3_600_000));
   if (hours < 24) return `${hours}h ago`;
@@ -80,21 +48,7 @@ export function AppShell({ children, requireAuth = false }: { children: React.Re
   const router = useRouter();
   const headerRef = useRef<HTMLElement>(null);
   const [now, setNow] = useState<Date | null>(null);
-  const readinessQuery = useQuery({
-    enabled: pathname !== '/login',
-    queryKey: ['database-readiness'],
-    queryFn: fetchDatabaseReadiness,
-    refetchInterval: 60_000,
-    retry: 4,
-    retryDelay: (attempt) => Math.min(1_000 * 2 ** attempt, 8_000),
-  });
-  const summaryQuery = useQuery({
-    enabled: pathname !== '/login',
-    queryKey: ['operations-header-summary'],
-    queryFn: fetchHeaderSummary,
-    refetchInterval: 60_000,
-    retry: false,
-  });
+  const summaryQuery = useOperationsSummary(pathname !== '/login', true);
 
   const currentItem = useMemo(
     () =>
@@ -127,8 +81,8 @@ export function AppShell({ children, requireAuth = false }: { children: React.Re
   }, [pathname]);
 
   const summary = summaryQuery.data;
-  const databaseReady = readinessQuery.data?.ready === true;
-  const databaseStarting = readinessQuery.isPending || readinessQuery.isFetching;
+  const databaseReady = summaryQuery.isSuccess && summary?.source !== 'unavailable';
+  const databaseStarting = summaryQuery.isPending || summaryQuery.isFetching;
 
   if (pathname === '/login') return <>{children}</>;
 
@@ -153,7 +107,7 @@ export function AppShell({ children, requireAuth = false }: { children: React.Re
             <span className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground xl:block">{now ? new Intl.DateTimeFormat('en-GB', {dateStyle: 'medium', timeStyle: 'short'}).format(now) : '—'}</span>
             <span className={cn('hidden items-center gap-1.5 rounded-md border px-2 py-1 text-xs sm:flex', databaseReady ? 'border-success/20 bg-success/5 text-success' : 'border-warning/20 bg-warning/5 text-warning')}>
               <span className={cn('h-1.5 w-1.5 rounded-full', databaseReady ? 'bg-success' : 'bg-warning')} aria-hidden="true" />
-              {databaseReady ? 'Connected' : databaseStarting ? 'Connecting' : 'Connection unavailable'}
+              {databaseReady ? 'Connected' : databaseStarting ? 'Connecting' : summaryQuery.isRefetchError ? 'Refresh failed' : 'Connection unavailable'}
             </span>
             <ThemeToggle />
             {requireAuth && <button type="button" className="h-8 rounded-md border bg-card px-2 text-xs hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={async () => { const response = await fetch('/api/auth/logout', { method: 'POST' }); if (response.ok) window.location.assign('/login'); }}>Sign out</button>}
@@ -170,9 +124,9 @@ export function AppShell({ children, requireAuth = false }: { children: React.Re
           })}
         </nav>
         <div className="mt-auto space-y-3 border-t px-2 pt-4 text-xs">
-          <div className="flex items-center justify-between text-muted-foreground"><span>Results queue</span><strong className="font-mono font-medium text-foreground">{summary?.pendingResults ?? '—'}</strong></div>
+          <div className="flex items-center justify-between text-muted-foreground"><span>Draft results</span><strong className="font-mono font-medium text-foreground">{summary?.pendingResults ?? '—'}</strong></div>
           <div className="flex items-center justify-between text-muted-foreground"><span>Maintenance due</span><strong className={cn('font-mono font-medium', summary?.maintenanceDue ? 'text-warning' : 'text-foreground')}>{summary?.maintenanceDue ?? '—'}</strong></div>
-          <div className="flex items-center justify-between text-muted-foreground"><span>Last backup</span><strong className="font-mono font-medium text-foreground">{formatBackupAge(summary?.lastBackupAt)}</strong></div>
+          <div className="flex items-center justify-between text-muted-foreground"><span title="Latest full backup verified by an isolated restore">Last restore test</span><strong className="font-mono font-medium text-foreground">{formatBackupAge(summary?.lastBackupAt)}</strong></div>
           <p className="border-t pt-3 text-muted-foreground">P2L · IRMS laboratory</p>
         </div>
       </aside>

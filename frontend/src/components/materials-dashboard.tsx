@@ -68,6 +68,7 @@ interface MaterialFormState {
   equipment: string;
   availabilityStatus: MaterialInventoryRow['availability_status'];
   currentStock: string;
+  expectedStock?: number | null;
   minimumStock: string;
   suggestedStock: string;
   unit: string;
@@ -287,6 +288,7 @@ function materialToForm(material: MaterialInventoryRow): MaterialFormState {
     materialType: material.material_type,
     equipment: material.equipment ?? '',
     availabilityStatus: material.availability_status,
+    expectedStock: material.current_stock,
     currentStock: material.current_stock === null ? '' : String(material.current_stock),
     minimumStock: material.minimum_stock === null ? '' : String(material.minimum_stock),
     suggestedStock:
@@ -487,7 +489,10 @@ export function MaterialsDashboard() {
       setStatusMessage(payload.message);
       setSelectedMaterial(null);
       setMaterialForm(null);
-      await queryClient.invalidateQueries({ queryKey: ['materials'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['materials'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
+      ]);
     },
   });
 
@@ -498,7 +503,10 @@ export function MaterialsDashboard() {
       setStatusMessage(payload.message);
       setSelectedMaterial(null);
       setMaterialForm(null);
-      await queryClient.invalidateQueries({ queryKey: ['materials'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['materials'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
+      ]);
     },
   });
 
@@ -508,7 +516,10 @@ export function MaterialsDashboard() {
     onSuccess: async (payload) => {
       setStatusMessage(payload.message);
       setDraftItems({});
-      await queryClient.invalidateQueries({ queryKey: ['materials'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['materials'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
+      ]);
     },
   });
 
@@ -519,7 +530,10 @@ export function MaterialsDashboard() {
       setStatusMessage(payload.message);
       setSelectedPurchaseList(null);
       setPurchaseListForm(null);
-      await queryClient.invalidateQueries({ queryKey: ['materials'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['materials'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
+      ]);
     },
   });
 
@@ -528,7 +542,10 @@ export function MaterialsDashboard() {
     onError: (error: Error) => setStatusMessage(error.message),
     onSuccess: async (payload) => {
       setStatusMessage(payload.message);
-      await queryClient.invalidateQueries({ queryKey: ['materials'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['materials'] }),
+        queryClient.invalidateQueries({ queryKey: ['operations-summary'] }),
+      ]);
     },
   });
 
