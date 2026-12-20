@@ -31,6 +31,11 @@ export async function GET(request: Request) {
       Number.isSafeInteger(requestedEngineId) && requestedEngineId > 0
         ? requestedEngineId
         : undefined;
+    if (params.has('engineId') && !engineId)
+      return NextResponse.json(
+        { error: 'Invalid knowledge engine.' },
+        { status: 400 }
+      );
     return NextResponse.json({
       evidence: (await hybridRetrieve(question, 40, { engineId, mode })).slice(
         0,

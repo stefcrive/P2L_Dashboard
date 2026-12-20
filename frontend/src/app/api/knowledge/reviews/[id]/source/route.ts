@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { sourceResponse } from '@/lib/knowledge/source-response';
 
 import { NextResponse } from 'next/server';
 
@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -19,17 +19,12 @@ export async function GET(
         { status: 404 }
       );
     }
-    const contents = await fs.readFile(source.path);
-    return new NextResponse(Uint8Array.from(contents).buffer, {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(
-          source.sourceName
-        )}`,
-        'Cache-Control': 'private, no-store',
+    const pdf = source.sourceName.toLowerCase().endsWith('.pdf');
+    return await sourceResponse(source.path,request,new Headers({
+        'Content-Type': pdf?'application/pdf':'text/plain; charset=utf-8',
+        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(source.sourceName)}`,
         'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    }));
   } catch (error) {
     const message =
       error instanceof Error ? error.message : 'Unable to open review source.';

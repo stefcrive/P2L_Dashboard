@@ -7,6 +7,11 @@ import path from 'node:path';
 
 import { chunkMessage } from './chunker';
 import {
+  archiveFiles,
+  publicationPlan,
+  reviewFingerprint,
+} from './publication';
+import {
   assertPathInsideRepository,
   getKnowledgeConfig,
   getWorkspaceEnvironmentValue,
@@ -19,7 +24,6 @@ import {
 } from './document-parser';
 import {
   createIngestionReviewCandidate,
-  getQuarantinedOrdinals,
   stageIngestionReviewCandidates,
 } from './review';
 import type {
@@ -81,8 +85,14 @@ async function walkSourceFiles(sourcePath: string): Promise<string[]> {
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) pending.push(entryPath);
-      else if (
+      if (entry.isDirectory()) {
+        if (
+          !/^(?:Raw ISOGEOCHEM data(?: backup)?|Merged_text_files|cleanup_audit)$/i.test(
+            entry.name
+          )
+        )
+          pending.push(entryPath);
+      } else if (
         entry.isFile() &&
         SUPPORTED_SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
       ) {
@@ -127,7 +137,14 @@ export async function createIngestionJob(options: IngestionJobOptions) {
     : path.resolve(config.repositoryRoot, options.sourcePath);
   await hydrateKnowledgePath(requestedPath);
   const sourcePath = assertPathInsideRepository(requestedPath);
-  const files = await walkSourceFiles(sourcePath);
+  const listed = await archiveFiles(
+    await getKnowledgeDatabase(),
+    config.repositoryRoot,
+    sourcePath
+  );
+  if (!listed && sourcePath === path.resolve(config.repositoryRoot))
+    throw new Error('Select a specific source directory.');
+  const files = listed ?? (await walkSourceFiles(sourcePath));
   if (!files.length) {
     throw new Error(
       'No supported files were found. Add text, Markdown, CSV, TSV, Excel, PDF, PNG, JPEG, WEBP, or GIF files.'
@@ -218,9 +235,18 @@ export async function createIngestionJob(options: IngestionJobOptions) {
     const jobId = Number(inserted.rows[0].id);
     for (const { filePath, stat } of fileRecords) {
       await transaction.query(
-        `INSERT INTO kb.job_files (job_id, source_path, source_name, byte_size)
-         VALUES ($1, $2, $3, $4)`,
-        [jobId, filePath, path.basename(filePath), stat.size]
+        `INSERT INTO kb.job_files (job_id, source_path, source_name, byte_size, relative_path)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          jobId,
+          filePath,
+          path.basename(filePath),
+          stat.size,
+          path
+            .relative(config.repositoryRoot, filePath)
+            .split(path.sep)
+            .join('/'),
+        ]
       );
     }
     return { jobId, totalFiles: files.length };
@@ -260,7 +286,7 @@ async function claimNextFile(jobId: number) {
       `SELECT j.status,
          (SELECT count(*)::integer FROM kb.job_files f
            WHERE f.job_id = j.id AND f.status = 'running') AS running_files
-       FROM kb.ingestion_jobs j WHERE j.id = $1`,
+       FROM kb.ingestion_jobs j WHERE j.id = $1 FOR UPDATE`,
       [jobId]
     );
     const job = jobResult.rows[0];
@@ -285,7 +311,7 @@ async function claimNextFile(jobId: number) {
        FROM kb.job_files
        WHERE job_id = $1 AND status = 'queued'
        ORDER BY id
-       LIMIT 1`,
+       LIMIT 1 FOR UPDATE`,
       [jobId]
     );
     const file = next.rows[0];
@@ -395,7 +421,9 @@ async function findReusableSource(
   enrichmentModel: string | null,
   targetTokens: number,
   overlapTokens: number,
-  parserVersion: string
+  parserVersion: string,
+  publicationStamp: string,
+  technicalReviewEnabled: boolean
 ) {
   const database = await getKnowledgeDatabase();
   const result = await database.query<{
@@ -405,8 +433,9 @@ async function findReusableSource(
     embedded_count: number;
     model_count: number;
     metadata: Record<string, unknown>;
+    status: string;
   }>(
-    `SELECT s.id, s.message_count, s.chunk_count, s.metadata,
+    `SELECT s.id, s.message_count, s.chunk_count, s.metadata,s.status,
        count(c.embedding)::integer AS embedded_count,
        count(c.embedding) FILTER (WHERE c.embedding_model = $3)::integer AS model_count
      FROM kb.sources s
@@ -420,6 +449,9 @@ async function findReusableSource(
   const chunkCount = Number(source.chunk_count);
   const metadata = source.metadata ?? {};
   const baseCompatible =
+    ['indexed', 'warning'].includes(source.status) &&
+    metadata.publicationStamp === publicationStamp &&
+    metadata.technicalReviewEnabled === technicalReviewEnabled &&
     metadata.parser === parserVersion &&
     Number(metadata.chunkTargetTokens) === targetTokens &&
     Number(metadata.chunkOverlapTokens) === overlapTokens;
@@ -446,6 +478,8 @@ async function persistFile(params: {
   byteSize: number;
   modifiedAt: string;
   messages: ParsedMessage[];
+  originalMessages: ParsedMessage[];
+  publicationStamp: string;
   enrichments: Map<string, EnrichmentResult>;
   embeddings: number[][];
   embeddingModel: string | null;
@@ -461,6 +495,38 @@ async function persistFile(params: {
   const database = await getKnowledgeDatabase();
   let embeddingCursor = 0;
   return database.transaction(async (transaction) => {
+    await transaction.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      params.relativeSourcePath,
+    ]);
+    const current = await publicationPlan(
+      transaction,
+      params.relativeSourcePath,
+      params.fileSha,
+      params.originalMessages
+    );
+    if (current.stamp !== params.publicationStamp)
+      throw new Error('Review decisions changed. Retry this file.');
+    const prior = await transaction.query<{ id: number }>(
+      `SELECT id FROM kb.sources
+      WHERE source_path=$1 AND status IN ('indexed','warning') ORDER BY updated_at DESC,id DESC LIMIT 1 FOR UPDATE`,
+      [params.relativeSourcePath]
+    );
+    if (params.ingestionMode === 'parse_only') {
+      const active = await transaction.query(
+        "SELECT 1 FROM kb.sources WHERE source_path=$1 AND status IN ('indexed','warning') AND coalesce(metadata->>'ingestionMode','')<>'parse_only' LIMIT 1",
+        [params.relativeSourcePath]
+      );
+      if (active.rows.length)
+        throw new Error('A parse-only pass cannot replace a published index.');
+    }
+    // Save only citation identities. Never retain evidence text in redirects.
+    await transaction.query(
+      `INSERT INTO kb.passage_history(chunk_id,source_path,stable_id,chunk_index,content_sha256)
+      SELECT c.id,s.source_path,m.stable_id,c.chunk_index,c.content_sha256
+      FROM kb.visible_chunks c JOIN kb.messages m ON m.id=c.message_id JOIN kb.sources s ON s.id=c.source_id
+      WHERE s.source_path=$1 ON CONFLICT DO NOTHING`,
+      [params.relativeSourcePath]
+    );
     let sourceId = params.sourceId;
     if (sourceId) {
       await transaction.query(`DELETE FROM kb.messages WHERE source_id = $1`, [
@@ -490,19 +556,30 @@ async function persistFile(params: {
         ]
       );
       sourceId = Number(inserted.rows[0].id);
-      await transaction.query(
-        `UPDATE kb.sources SET status = 'obsolete', updated_at = now()
+    }
+    await transaction.query(
+      `UPDATE kb.sources SET status = 'obsolete', updated_at = now()
          WHERE source_path = $1 AND id <> $2 AND status <> 'obsolete'`,
-        [params.relativeSourcePath, sourceId]
+      [params.relativeSourcePath, sourceId]
+    );
+
+    const priorSource = prior.rows[0]?.id;
+    if (priorSource && Number(priorSource) !== sourceId) {
+      // Carry explicit exclusions to the replacement, even when it was
+      // submitted to the same engine again.
+      await transaction.query(
+        `INSERT INTO kb.engine_sources(engine_id,source_id,enabled)
+        SELECT engine_id,$1,false FROM kb.engine_sources WHERE source_id=$2 AND NOT enabled
+        ON CONFLICT(engine_id,source_id) DO UPDATE SET enabled=false,updated_at=now()`,
+        [sourceId, priorSource]
       );
     }
-
     if (params.engineId) {
       await transaction.query(
         `INSERT INTO kb.engine_sources (engine_id, source_id, enabled)
          VALUES ($1, $2, true)
          ON CONFLICT (engine_id, source_id)
-         DO UPDATE SET enabled = true, updated_at = now()`,
+         DO NOTHING`,
         [params.engineId, sourceId]
       );
     }
@@ -516,7 +593,13 @@ async function persistFile(params: {
     ) {
       const message = params.messages[messageIndex];
       const enrichment = params.enrichments.get(message.stableId);
-      const metadata = mergedMetadata(message, enrichment);
+      const metadata = {
+        ...mergedMetadata(message, enrichment),
+        reviewFingerprint: reviewFingerprint(
+          message.subjectNormalized,
+          message.cleanText
+        ),
+      };
       const insertedMessage = await transaction.query<{ id: number }>(
         `INSERT INTO kb.messages (
           source_id, source_ordinal, stable_id, thread_key, subject_raw,
@@ -675,6 +758,12 @@ async function persistFile(params: {
       }
     }
 
+    if (
+      !chunkCount ||
+      (params.ingestionMode !== 'parse_only' &&
+        embeddingCursor !== params.embeddings.length)
+    )
+      throw new Error('Incomplete index. Previous version retained.');
     await transaction.query(
       `UPDATE kb.sources
        SET status = $2, message_count = $3, chunk_count = $4,
@@ -688,6 +777,9 @@ async function persistFile(params: {
         warningCount,
         JSON.stringify({
           parser: params.parserVersion,
+          publicationStamp: params.publicationStamp,
+          technicalReviewEnabled: params.technicalReviewEnabled,
+          heldMessages: params.originalMessages.length - params.messages.length,
           sourceFormat: params.sourceFormat,
           ingestionMode: params.ingestionMode,
           enrichmentModel: params.enrichmentModel,
@@ -728,9 +820,7 @@ async function finalizeJob(jobId: number) {
   const total = totals.rows[0];
   const finished = Number(total.queued) === 0 && Number(total.running) === 0;
   const status =
-    finished &&
-    Number(total.failed) > 0 &&
-    Number(total.completed) + Number(total.skipped) === 0
+    finished && Number(total.failed) > 0
       ? 'failed'
       : finished
         ? 'completed'
@@ -800,6 +890,20 @@ export async function processJobStep(jobId: number) {
       rawBuffer,
       { describeVisuals: options.mode !== 'parse_only' }
     );
+    const parsedMessages = parsedDocument.messages;
+    if (!parsedMessages.length)
+      throw new Error('No valid source records were found.');
+    const plan = await publicationPlan(
+      database,
+      relativeSourcePath,
+      fileSha,
+      parsedMessages
+    );
+    const messages = plan.messages;
+    if (!messages.length)
+      throw new Error(
+        'All records are held for review or excluded. No index was changed.'
+      );
     const reusable = await findReusableSource(
       relativeSourcePath,
       fileSha,
@@ -808,7 +912,9 @@ export async function processJobStep(jobId: number) {
       options.enrichment_model,
       Number(options.chunk_target_tokens),
       Number(options.chunk_overlap_tokens),
-      parsedDocument.parserVersion
+      parsedDocument.parserVersion,
+      plan.stamp,
+      options.technical_review_enabled
     );
     if (reusable.reusable) {
       if (options.engine_id && reusable.sourceId) {
@@ -816,7 +922,7 @@ export async function processJobStep(jobId: number) {
           `INSERT INTO kb.engine_sources (engine_id, source_id, enabled)
            VALUES ($1, $2, true)
            ON CONFLICT (engine_id, source_id)
-           DO UPDATE SET enabled = true, updated_at = now()`,
+           DO NOTHING`,
           [options.engine_id, reusable.sourceId]
         );
       }
@@ -828,20 +934,6 @@ export async function processJobStep(jobId: number) {
       );
       return { ...(await finalizeJob(jobId)), processed: true, skipped: true };
     }
-
-    const parsedMessages = parsedDocument.messages;
-    if (!parsedMessages.length) {
-      throw new Error(
-        'No valid Subject/Author/Date message records were found.'
-      );
-    }
-    const quarantinedOrdinals = await getQuarantinedOrdinals(
-      relativeSourcePath,
-      parsedMessages
-    );
-    const messages = parsedMessages.filter(
-      (message) => !quarantinedOrdinals.has(message.sourceOrdinal)
-    );
 
     await updateStages(database, jobId, file.id, 'clean');
     let enrichments = new Map<string, EnrichmentResult>();
@@ -929,7 +1021,20 @@ export async function processJobStep(jobId: number) {
 
     await updateStages(database, jobId, file.id, 'index');
     const stat = await fs.stat(file.sourcePath);
+    if (
+      !allChunks.length ||
+      (options.mode !== 'parse_only' &&
+        (embeddings.length !== allChunks.length ||
+          embeddings.some(
+            (v) => v.length !== 1024 || v.some((n) => !Number.isFinite(n))
+          )))
+    )
+      throw new Error(
+        'Invalid or incomplete embeddings. Previous version retained.'
+      );
     const persisted = await persistFile({
+      originalMessages: parsedMessages,
+      publicationStamp: plan.stamp,
       sourceId: reusable.sourceId,
       relativeSourcePath,
       sourceName: file.sourceName,
@@ -1154,16 +1259,7 @@ export async function updateIngestionJobConfiguration(
 
   return database.transaction(async (transaction) => {
     if (Number(current.started_files) > 0) {
-      await transaction.query(
-        `DELETE FROM kb.review_items r
-          WHERE r.origin = 'ingestion' AND r.status = 'pending'
-            AND EXISTS (
-              SELECT 1 FROM kb.job_files f
-               WHERE f.job_id = $1
-                 AND (f.source_path = r.source_path OR f.source_name = r.source_name)
-            )`,
-        [jobId]
-      );
+      // Job lifecycle changes must not erase decisions or release pending content.
       await transaction.query(
         `UPDATE kb.job_files
             SET status = 'queued', stage = 'queued', message_count = 0,
@@ -1224,16 +1320,7 @@ export async function deleteCancelledIngestionJob(jobId: number) {
       throw new Error('Only a cancelled job can be permanently deleted.');
     }
 
-    await transaction.query(
-      `DELETE FROM kb.review_items r
-        WHERE r.origin = 'ingestion' AND r.status = 'pending'
-          AND EXISTS (
-            SELECT 1 FROM kb.job_files f
-             WHERE f.job_id = $1
-               AND (f.source_path = r.source_path OR f.source_name = r.source_name)
-          )`,
-      [jobId]
-    );
+    // Job lifecycle changes must not erase decisions or release pending content.
     const deleted = await transaction.query<{ id: number }>(
       `DELETE FROM kb.ingestion_jobs WHERE id = $1 RETURNING id`,
       [jobId]
@@ -1280,9 +1367,7 @@ export async function getKnowledgeOverview(compact = false) {
          SELECT m.job_id, count(DISTINCT m.id)::integer AS total,
            (count(DISTINCT m.id) FILTER (WHERE m.status='pending'))::integer AS pending
          FROM (
-           SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_name)
-           UNION ALL
-           SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_path)
+           SELECT f.job_id,r.id,r.status FROM kb.review_files f JOIN kb.review_items r USING (source_path)
          ) m GROUP BY m.job_id
        ) c ON c.job_id=j.id
        ORDER BY j.created_at DESC, j.id DESC LIMIT 20`
@@ -1294,7 +1379,8 @@ export async function getKnowledgeOverview(compact = false) {
        FROM kb.sources ORDER BY updated_at DESC LIMIT 100`
     ),
     database.query<Record<string, unknown> & { job_id: string }>(
-      compact ? `SELECT f.job_id::text, count(*)::int file_count, sum(byte_size)::bigint file_bytes,
+      compact
+        ? `SELECT f.job_id::text, count(*)::int file_count, sum(byte_size)::bigint file_bytes,
         sum(warning_count)::integer file_warnings,
         bool_and(status='queued' AND message_count=0 AND chunk_count=0 AND embedded_chunks=0) files_editable,
         bool_or(stage<>'queued') files_started,
@@ -1304,8 +1390,8 @@ export async function getKnowledgeOverview(compact = false) {
         FROM (SELECT f.*, row_number() OVER (PARTITION BY job_id ORDER BY f.id) pos
               FROM kb.job_files f JOIN
               (SELECT id FROM kb.ingestion_jobs ORDER BY created_at DESC,id DESC LIMIT 20) recent
-              ON recent.id=f.job_id) f GROUP BY f.job_id` :
-      `SELECT f.id::text, f.job_id::text, f.source_name, f.byte_size, f.status, f.stage,
+              ON recent.id=f.job_id) f GROUP BY f.job_id`
+        : `SELECT f.id::text, f.job_id::text, f.source_name, f.byte_size, f.status, f.stage,
               f.message_count, f.chunk_count, f.embedded_chunks, f.warning_count,
               f.error
        FROM kb.job_files f
@@ -1322,9 +1408,18 @@ export async function getKnowledgeOverview(compact = false) {
   const counts = countsResult.rows[0];
   return {
     database: {
-      engine: process.env.APP_DATABASE_MODE === 'neon' ? 'Neon PostgreSQL with pgvector' : 'PGlite / PostgreSQL with pgvector',
-      path: process.env.APP_DATABASE_MODE === 'neon' ? 'Hosted workspace' : config.databasePath,
-      portableTarget: process.env.APP_DATABASE_MODE === 'neon' ? 'Neon PostgreSQL' : 'Supabase PostgreSQL',
+      engine:
+        process.env.APP_DATABASE_MODE === 'neon'
+          ? 'Neon PostgreSQL with pgvector'
+          : 'PGlite / PostgreSQL with pgvector',
+      path:
+        process.env.APP_DATABASE_MODE === 'neon'
+          ? 'Hosted workspace'
+          : config.databasePath,
+      portableTarget:
+        process.env.APP_DATABASE_MODE === 'neon'
+          ? 'Neon PostgreSQL'
+          : 'Supabase PostgreSQL',
       openAIConfigured: hasOpenAIKey(),
     },
     counts: {
@@ -1336,9 +1431,19 @@ export async function getKnowledgeOverview(compact = false) {
     },
     jobs: jobsResult.rows.map((job) => ({
       ...job,
-      ...(compact ? {files:[],file_count:0,file_bytes:0,file_warnings:0,files_editable:true,files_started:false,
-        ...jobFilesResult.rows.find(file=>file.job_id===job.id)}
-      : {files:jobFilesResult.rows.filter(file=>file.job_id===job.id)}),
+      ...(compact
+        ? {
+            files: [],
+            file_count: 0,
+            file_bytes: 0,
+            file_warnings: 0,
+            files_editable: true,
+            files_started: false,
+            ...jobFilesResult.rows.find((file) => file.job_id === job.id),
+          }
+        : {
+            files: jobFilesResult.rows.filter((file) => file.job_id === job.id),
+          }),
     })),
     sources: sourcesResult.rows,
     engines: enginesResult.rows,

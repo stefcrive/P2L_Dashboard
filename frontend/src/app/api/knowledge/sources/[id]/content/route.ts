@@ -32,7 +32,12 @@ export async function GET(
     const result = await database.query<{
       source_path: string;
       source_name: string;
-    }>(`SELECT source_path, source_name FROM kb.sources WHERE id = $1`, [
+      sha256:string;
+    }>(`SELECT source_path, source_name,sha256 FROM kb.visible_sources s WHERE s.id = $1
+       AND coalesce(s.metadata->>'heldMessages','0')='0'
+       AND s.message_count>0 AND s.message_count=(SELECT count(*) FROM kb.visible_messages m WHERE m.source_id=s.id)
+       AND NOT EXISTS (SELECT 1 FROM kb.cleanup_files f WHERE f.source_path=s.source_path)
+       AND NOT EXISTS (SELECT 1 FROM kb.review_items r WHERE r.source_path=s.source_path AND r.status<>'kept')`, [
       Number((await context.params).id),
     ]);
     const source = result.rows[0];
@@ -47,7 +52,7 @@ export async function GET(
     const requestedPath = path.isAbsolute(source.source_path)
       ? source.source_path
       : path.resolve(config.repositoryRoot, source.source_path);
-    await hydrateKnowledgePath(requestedPath);
+    await hydrateKnowledgePath(requestedPath,source.sha256);
     const sourcePath = assertPathInsideRepository(requestedPath);
     const extension = path.extname(source.source_name).toLowerCase();
     const disposition = ['.txt', '.md', '.csv', '.tsv', '.pdf'].includes(

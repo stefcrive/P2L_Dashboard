@@ -33,8 +33,19 @@ export async function persistKnowledgeFile(input: string) {
     [name, reference]
   );
 }
-export async function hydrateKnowledgePath(input: string) {
-  if (!cloudEnabled()) return;
+export async function hydrateKnowledgePath(
+  input: string,
+  expectedDigest?: string
+) {
+  if (!cloudEnabled()) {
+    if (expectedDigest) {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(input)) hash.update(chunk);
+      if (hash.digest('hex') !== expectedDigest)
+        throw new Error('The indexed source version is unavailable.');
+    }
+    return;
+  }
   const name = relativePath(input);
   const rows = (
     await (
@@ -44,6 +55,13 @@ export async function hydrateKnowledgePath(input: string) {
       [name, name + '/']
     )
   ).rows;
+  if (
+    expectedDigest &&
+    (rows.length !== 1 ||
+      rows[0].path !== name ||
+      rows[0].reference !== 'blob://' + expectedDigest)
+  )
+    throw new Error('The indexed source version is unavailable.');
   let index = 0;
   await Promise.all(
     Array.from({ length: Math.min(6, rows.length) }, async () => {

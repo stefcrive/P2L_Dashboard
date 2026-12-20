@@ -29,7 +29,9 @@ export async function GET(
       sha256: string;
     }>(
       `SELECT storage_path, mime_type, sha256
-       FROM kb.visual_assets WHERE id = $1`,
+       FROM kb.visual_assets v WHERE id = $1 AND EXISTS (
+         SELECT 1 FROM kb.visible_chunks c WHERE c.id=v.chunk_id AND c.message_id=v.message_id AND c.source_id=v.source_id
+       )`,
       [visualId]
     );
     const visual = result.rows[0];
@@ -43,14 +45,14 @@ export async function GET(
     const requestedPath = path.isAbsolute(visual.storage_path)
       ? visual.storage_path
       : path.resolve(config.repositoryRoot, visual.storage_path);
-    await hydrateKnowledgePath(requestedPath);
+    await hydrateKnowledgePath(requestedPath,visual.sha256);
     const visualPath = assertPathInsideRepository(requestedPath);
     const contents = await fs.readFile(visualPath);
     return new NextResponse(Uint8Array.from(contents).buffer, {
       headers: {
         'Content-Type': visual.mime_type,
         'Content-Disposition': `inline; filename="visual-${visualId}.png"`,
-        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Cache-Control': 'private, no-store',
         ETag: `"${visual.sha256}"`,
         'X-Content-Type-Options': 'nosniff',
       },

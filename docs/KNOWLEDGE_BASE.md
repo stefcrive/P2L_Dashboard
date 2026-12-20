@@ -38,13 +38,13 @@ For the ISOGEOCHEM archive, `Merged_text_files/` now contains the deterministic 
 
 The **Review queue** is a persistent decision layer shared by the existing ISOGEOCHEM cleanup and all future ingestion jobs.
 
-- **Sync audit** imports both the retained `review` lane and the already-quarantined lane from `cleanup_audit/decisions.jsonl`. Importing is idempotent, so it is safe to repeat after a cleanup rebuild.
+- **Sync audit** checks the registered decisions against their original identities. A registered archive never imports a replacement audit from loose files. On an unregistered offline database this action can seed the original queue from local files. The archive remains unavailable for ingestion until its manifest is registered.
 - New ingestion jobs deterministically flag administrative genres, uncertain relevance, parser warnings, and nontechnical enrichment results.
 - Reviewers can search and filter the queue, read the complete scrollable message, open the raw source text, inspect related thread context, and record a decision note.
 - The queue is organized by review risk: uncertain retained content first, followed by empty-after-parsing, commercial, event, job, list-administration, and nontechnical categories. Category rows show the full audit count and rationale and open an exact reason filter across all decision states.
-- **Keep for ingestion** retains or restores the message. **Quarantine** removes linked chunks from every retrieval path immediately. **Decide later** records that the item was seen without making a retrieval decision. Audit quarantines remain available under the `Quarantined · reviewable` status filter, and changing one to Keep admits it when `Raw ISOGEOCHEM data/` is next processed.
+- **Keep for ingestion** permits matching evidence. **Quarantine**, **Decide later**, and pending decisions withhold it. A missing or changed fingerprint cannot inherit permission. A kept item already indexed can appear immediately. If the message was omitted before indexing, include it in a subsequent ingestion pass.
 - Reviewers can select individual messages or all 25 records on the visible page and apply **Keep selected** or **Quarantine selected**. Bulk quarantine requires confirmation, is limited to 200 records by the API, and records a shared category-aware audit note.
-- When the same source is processed again, matching quarantined content is filtered by source ordinal plus content fingerprint before enrichment and embedding. This avoids paying to process rejected content while preventing an ordinal-only decision from hiding changed text.
+- Existing holds are applied before enrichment and embedding. Only registered, top-level cleaned files are eligible for the ISOGEOCHEM archive. Raw backups and nested copies must remain outside ingestion.
 
 The recommended workflow for noisy sources is:
 
@@ -53,6 +53,32 @@ Upload → Extract only → Review uncertain messages → Searchable/Enriched pa
 ```
 
 Review decisions live in `kb.review_items`. The portable migration is [`database/knowledge/002_review_queue.sql`](../database/knowledge/002_review_queue.sql).
+
+## Publication and cleanup version control
+
+The application reads eligible evidence through the PostgreSQL views in [schema version 7](../frontend/src/lib/knowledge/schema.ts). Search, vector matches, literal matches, neighbors, direct passage reads and citation checks share the policy. Current indexed or warning sources require an enabled engine and an enabled source link. Extract-only output stays private. A review decision persists when a job is reset or deleted. The authenticated review queue retains access to original files. Full source downloads from search are withheld for archives and partially approved files.
+
+A replacement commits the source, messages, chunks and citation identities in one transaction. If the operation fails the previous index remains available. An older passage link can resolve to a current eligible passage with the same source path, stable message ID, chunk position and content digest. Changed text does not inherit that link.
+
+For the v1 to v2 ISOGEOCHEM reconciliation, keep v1 active and retain the original material. Use the full backup procedure in [hosted operations](HOSTED_OPERATIONS.md) and keep the restore copy separate. Run these from the repository root with an audit directory name beginning with an eight-digit date.
+
+```powershell
+$folder = '20261220'
+$dir = ".local-data/knowledge-audits/$folder"
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop
+Copy-Item -LiteralPath cleanup_audit -Destination "$dir/v1-audit" -Recurse
+node scripts/clean-isogeochem-corpus.mjs --input "Raw ISOGEOCHEM data backup" --output "$dir/v2-clean" --audit "$dir/v2-audit"
+node scripts/reconcile-knowledge.mjs --prepare $folder <backup-name>
+node scripts/reconcile-knowledge.mjs --test $folder <backup-name> <restore-copy-name>
+node --test scripts/*.test.mjs
+npm run build
+node scripts/reconcile-knowledge.mjs --apply $folder <backup-name>
+node scripts/reconcile-knowledge.mjs --check $folder <backup-name>
+```
+
+The one-time hosted installer expects schema 6 and a verified snapshot less than a day old. It registers v1 and v2 digests, ordinals, fingerprints, and links to existing reviews. It does not upload original messages, resume processing, activate v2, enable engines or modify decisions. The v2 rows are for comparison only. Keep the ignored audit directory with the private backup. It contains per-record holds in `holds.jsonl`, aggregate totals in `reconciliation.json`, the audit inputs and the verified mapping. Protect those files as private records.
+
+Before any future version change, compare original file hash, raw ordinal and original stable ID, then compare the cleaned content fingerprint. Inspect changed text and newly uncertain items separately. Preserve all existing quarantines. Recheck source membership in the disabled archive engine before enabling it. A manual switch of the active flag is insufficient to approve a new version.
 
 ## Current document extraction
 

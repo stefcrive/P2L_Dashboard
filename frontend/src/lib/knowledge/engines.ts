@@ -16,8 +16,8 @@ export async function getKnowledgeEngines() {
   const [engines, sources] = await Promise.all([
     database.query<Record<string, unknown>>(
       `SELECT e.id::text, e.name, e.slug, e.description, e.enabled, e.system_key,
-              count(es.source_id)::integer AS source_count,
-              count(es.source_id) FILTER (WHERE es.enabled)::integer AS enabled_source_count,
+              count(s.id)::integer AS source_count,
+              count(s.id) FILTER (WHERE es.enabled)::integer AS enabled_source_count,
               coalesce(sum(s.message_count), 0)::integer AS message_count,
               coalesce(sum(s.chunk_count), 0)::integer AS chunk_count
        FROM kb.engines e

@@ -1,4 +1,4 @@
-export const KNOWLEDGE_SCHEMA_VERSION = 6;
+export const KNOWLEDGE_SCHEMA_VERSION = 7;
 
 export const KNOWLEDGE_SCHEMA_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -287,15 +287,16 @@ VALUES (
 )
 ON CONFLICT (system_key) DO NOTHING;
 
+WITH initial_engine AS (
+  INSERT INTO kb.schema_migrations (version,description)
+  VALUES (3,'Knowledge engines, grouped sources, and query activation controls')
+  ON CONFLICT DO NOTHING RETURNING version
+)
 INSERT INTO kb.engine_sources (engine_id, source_id, enabled)
 SELECT e.id, s.id, true
 FROM kb.engines e CROSS JOIN kb.sources s
-WHERE e.system_key = 'isogeochem'
+WHERE e.system_key = 'isogeochem' AND EXISTS (SELECT 1 FROM initial_engine)
 ON CONFLICT (engine_id, source_id) DO NOTHING;
-
-INSERT INTO kb.schema_migrations (version, description)
-VALUES (3, 'Knowledge engines, grouped sources, and query activation controls')
-ON CONFLICT (version) DO NOTHING;
 
 INSERT INTO kb.schema_migrations (version, description)
 VALUES (4, 'Visual assets with PDF page provenance and retrieval links')
@@ -335,4 +336,95 @@ ON CONFLICT (version) DO NOTHING;
 ALTER TABLE kb.ingestion_jobs
   ALTER COLUMN chunk_target_tokens SET DEFAULT 320,
   ALTER COLUMN chunk_overlap_tokens SET DEFAULT 50;
+
+-- Knowledge publication policy v7. Hosted and embedded stores use this same SQL.
+-- New jobs store their canonical relative path. Normalize legacy absolute
+-- paths here so unrelated files with the same basename cannot share reviews.
+ALTER TABLE kb.job_files ADD COLUMN IF NOT EXISTS relative_path text;
+CREATE OR REPLACE VIEW kb.review_files AS
+SELECT job_id,coalesce(relative_path,regexp_replace(
+  regexp_replace(replace(source_path,chr(92),'/'),'^(/tmp/p2l-knowledge/|.*/P2L Dashboard/)',''),
+  '^Merged_text_files/','Raw ISOGEOCHEM data/')) AS source_path
+FROM kb.job_files;
+
+CREATE TABLE IF NOT EXISTS kb.cleanup_files (
+  source_path text NOT NULL,
+  cleanup_version text NOT NULL,
+  raw_sha256 text NOT NULL CHECK(length(raw_sha256)=64),
+  clean_sha256 text NOT NULL CHECK(length(clean_sha256)=64),
+  manifest_sha256 text NOT NULL CHECK(length(manifest_sha256)=64),
+  audit_sha256 text NOT NULL CHECK(length(audit_sha256)=64),
+  retained integer NOT NULL CHECK(retained >= 0),
+  review_count integer NOT NULL CHECK(review_count BETWEEN 0 AND retained),
+  active boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (source_path,cleanup_version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS kb_cleanup_active_path
+  ON kb.cleanup_files(source_path) WHERE active;
+CREATE INDEX IF NOT EXISTS kb_cleanup_clean_hash ON kb.cleanup_files(clean_sha256);
+CREATE INDEX IF NOT EXISTS kb_cleanup_raw_hash ON kb.cleanup_files(raw_sha256);
+
+-- Keep the original identity separate from both the cleaned ordinal and the
+-- parser's ID. A changed fingerprint never inherits permission to publish.
+CREATE TABLE IF NOT EXISTS kb.cleanup_bindings (
+  source_path text NOT NULL,
+  cleanup_version text NOT NULL,
+  raw_ordinal integer NOT NULL CHECK(raw_ordinal>=0),
+  source_ordinal integer NOT NULL CHECK(source_ordinal>=0),
+  stable_id text NOT NULL,
+  fingerprint text NOT NULL CHECK(length(fingerprint)=64),
+  review_id bigint REFERENCES kb.review_items(id) ON DELETE RESTRICT,
+  requires_review boolean NOT NULL,
+  PRIMARY KEY (source_path,cleanup_version,source_ordinal),
+  UNIQUE (source_path,cleanup_version,raw_ordinal),
+  FOREIGN KEY (source_path,cleanup_version) REFERENCES kb.cleanup_files(source_path,cleanup_version)
+);
+
+CREATE TABLE IF NOT EXISTS kb.passage_history (
+  chunk_id bigint PRIMARY KEY,
+  source_path text NOT NULL,
+  stable_id text NOT NULL,
+  chunk_index integer NOT NULL,
+  content_sha256 text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kb_review_message_status ON kb.review_items(message_id,status);
+
+CREATE OR REPLACE VIEW kb.visible_sources AS
+SELECT s.* FROM kb.sources s
+WHERE s.status IN ('indexed','warning')
+  AND coalesce(s.metadata->>'ingestionMode','') <> 'parse_only'
+  AND EXISTS (
+    SELECT 1 FROM kb.engine_sources es JOIN kb.engines e ON e.id=es.engine_id
+    WHERE es.source_id=s.id AND es.enabled AND e.enabled
+  )
+  AND (
+    EXISTS (SELECT 1 FROM kb.cleanup_files f WHERE f.active AND f.source_path=s.source_path AND f.clean_sha256=s.sha256)
+    OR (s.source_path !~* '(^|/)(Raw ISOGEOCHEM data( backup)?|Merged_text_files|cleanup_audit)(/|$)'
+      AND NOT EXISTS (SELECT 1 FROM kb.cleanup_files f WHERE f.source_path=s.source_path OR s.sha256 IN (f.raw_sha256,f.clean_sha256)))
+  );
+
+CREATE OR REPLACE VIEW kb.visible_messages AS
+SELECT m.id,m.source_id FROM kb.messages m
+JOIN kb.visible_sources s ON s.id=m.source_id
+LEFT JOIN kb.cleanup_files f ON f.source_path=s.source_path AND f.active
+LEFT JOIN kb.cleanup_bindings b ON b.source_path=f.source_path AND b.cleanup_version=f.cleanup_version
+  AND b.source_ordinal=m.source_ordinal
+LEFT JOIN kb.review_items approval ON approval.id=b.review_id
+WHERE (b.source_ordinal IS NULL OR (
+    NOT b.requires_review AND approval.status='kept' AND approval.stable_id=b.stable_id
+    AND approval.content_fingerprint=b.fingerprint AND m.metadata->>'reviewFingerprint'=b.fingerprint
+  ))
+  AND NOT EXISTS (SELECT 1 FROM kb.review_items r WHERE r.message_id=m.id AND r.status<>'kept')
+  AND NOT EXISTS (SELECT 1 FROM kb.review_items r
+    WHERE r.source_path=s.source_path AND r.source_ordinal=m.source_ordinal
+      AND (r.status<>'kept' OR (r.message_id IS DISTINCT FROM m.id AND
+          r.content_fingerprint IS DISTINCT FROM m.metadata->>'reviewFingerprint')));
+
+CREATE OR REPLACE VIEW kb.visible_chunks AS
+SELECT c.* FROM kb.chunks c
+JOIN kb.visible_messages m ON m.id=c.message_id AND m.source_id=c.source_id;
+
+INSERT INTO kb.schema_migrations (version,description)
+VALUES (7,'Versioned cleanup decisions and shared knowledge visibility')
+ON CONFLICT (version) DO NOTHING;
 `;

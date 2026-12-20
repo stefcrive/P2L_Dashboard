@@ -1,7 +1,7 @@
 import 'server-only';
 import { hydrateKnowledgePath } from '@/lib/cloud/knowledge-files';
 
-import { createHash } from 'node:crypto';
+import { reviewFingerprint, verifyRegisteredAudit } from './publication';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -66,12 +66,6 @@ function matchCount(value: string, pattern: RegExp) {
   return count;
 }
 
-export function reviewFingerprint(subject: string, content: string) {
-  return createHash('sha256')
-    .update(`${subject.trim().toLowerCase()}\n${content.trim()}`)
-    .digest('hex');
-}
-
 export function assessReviewCandidate(
   message: ParsedMessage,
   enrichment?: EnrichmentResult
@@ -109,41 +103,6 @@ export function assessReviewCandidate(
   };
 }
 
-export async function getQuarantinedOrdinals(
-  sourcePath: string,
-  messages: ParsedMessage[]
-) {
-  const database = await getKnowledgeDatabase();
-  const result = await database.query<{
-    source_ordinal: number;
-    content_fingerprint: string;
-  }>(
-    `SELECT source_ordinal, content_fingerprint
-     FROM kb.review_items
-     WHERE source_path = $1 AND status = 'quarantined'`,
-    [sourcePath]
-  );
-  const fingerprints = new Map(
-    result.rows.map((row) => [
-      Number(row.source_ordinal),
-      row.content_fingerprint,
-    ])
-  );
-  return new Set(
-    messages.flatMap((message) => {
-      const expected = fingerprints.get(message.sourceOrdinal);
-      if (
-        expected &&
-        expected ===
-          reviewFingerprint(message.subjectNormalized, message.cleanText)
-      ) {
-        return [message.sourceOrdinal];
-      }
-      return [];
-    })
-  );
-}
-
 export async function upsertReviewCandidate(
   database: Queryable,
   candidate: ReviewCandidate
@@ -160,9 +119,9 @@ export async function upsertReviewCandidate(
      )
      ON CONFLICT (source_path, source_ordinal, content_fingerprint)
      DO UPDATE SET
-       message_id = excluded.message_id,
-       source_id = excluded.source_id,
-       stable_id = excluded.stable_id,
+       message_id = coalesce(excluded.message_id,kb.review_items.message_id),
+       source_id = coalesce(excluded.source_id,kb.review_items.source_id),
+       stable_id = CASE WHEN kb.review_items.origin='cleanup_audit' THEN kb.review_items.stable_id ELSE excluded.stable_id END,
        thread_key = excluded.thread_key,
        subject = excluded.subject,
        author = excluded.author,
@@ -170,7 +129,8 @@ export async function upsertReviewCandidate(
        content = excluded.content,
        reason_codes = excluded.reason_codes,
        signals = kb.review_items.signals || excluded.signals,
-       updated_at = now()`,
+       updated_at = now()
+     WHERE kb.review_items.origin<>'cleanup_audit' OR excluded.origin='cleanup_audit'`,
     [
       candidate.messageId,
       candidate.sourceId,
@@ -327,9 +287,9 @@ export async function getReviewQueue(options: {
     params.push(Number(options.jobId));
     filters.push(
       `EXISTS (
-         SELECT 1 FROM kb.job_files jf
+         SELECT 1 FROM kb.review_files jf
          WHERE jf.job_id = $${params.length}
-           AND (jf.source_path = r.source_path OR jf.source_name = r.source_name)
+           AND jf.source_path = r.source_path
        )`
     );
   }
@@ -372,12 +332,9 @@ export async function getReviewQueue(options: {
       : [];
   const populationWhere = populationParams.length
     ? `WHERE EXISTS (
-         SELECT 1 FROM kb.job_files jf
+         SELECT 1 FROM kb.review_files jf
          WHERE jf.job_id = $1
-           AND (
-             jf.source_path = kb.review_items.source_path
-             OR jf.source_name = kb.review_items.source_name
-           )
+           AND jf.source_path = kb.review_items.source_path
        )`
     : '';
   const stats = await database.query<{
@@ -452,9 +409,7 @@ export async function getReviewQueue(options: {
             )::integer AS skipped_count
      FROM kb.ingestion_jobs j
      JOIN (
-       SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_path)
-       UNION ALL
-       SELECT f.job_id,r.id,r.status FROM kb.job_files f JOIN kb.review_items r USING (source_name)
+       SELECT f.job_id,r.id,r.status FROM kb.review_files f JOIN kb.review_items r USING (source_path)
      ) r ON r.job_id=j.id
      LEFT JOIN kb.engines e ON e.id = j.engine_id
      WHERE j.status <> 'cancelled'
@@ -602,12 +557,9 @@ export async function processAutoTriageBatch(
   const candidateParams: unknown[] = [];
   const jobFilter = scopedJobId
     ? `AND EXISTS (
-         SELECT 1 FROM kb.job_files jf
+         SELECT 1 FROM kb.review_files jf
          WHERE jf.job_id = $${candidateParams.push(scopedJobId)}
-           AND (
-             jf.source_path = kb.review_items.source_path
-             OR jf.source_name = kb.review_items.source_name
-           )
+           AND jf.source_path = kb.review_items.source_path
        )`
     : '';
   candidateParams.push(limit);
@@ -726,16 +678,23 @@ export async function getReviewSource(id: number) {
     source_path: string;
     raw_source_path: string | null;
     source_name: string;
+    digest: string | null;
   }>(
-    `SELECT source_path, raw_source_path, source_name
-     FROM kb.review_items WHERE id = $1`,
+    `SELECT r.source_path,r.raw_source_path,r.source_name,
+       CASE WHEN r.raw_source_path IS NOT NULL THEN f.raw_sha256 ELSE s.sha256 END digest
+     FROM kb.review_items r LEFT JOIN kb.sources s ON s.id=r.source_id
+     LEFT JOIN kb.cleanup_files f ON f.source_path=r.source_path AND f.active
+     WHERE r.id=$1`,
     [id]
   );
   const row = result.rows[0];
   if (!row) return null;
   const config = getKnowledgeConfig();
   const relativePath = row.raw_source_path || row.source_path;
-  await hydrateKnowledgePath(path.resolve(config.repositoryRoot, relativePath));
+  await hydrateKnowledgePath(
+    path.resolve(config.repositoryRoot, relativePath),
+    row.digest ?? undefined
+  );
   const resolved = assertPathInsideRepository(
     path.resolve(config.repositoryRoot, relativePath)
   );
@@ -744,6 +703,7 @@ export async function getReviewSource(id: number) {
 
 export async function reconcileCleanupAuditPaths() {
   const database = await getKnowledgeDatabase();
+  if (await verifyRegisteredAudit(database)) return { updated: 0 };
   const result = await database.query<{ updated: number }>(
     `WITH changed AS (
        UPDATE kb.review_items
@@ -778,6 +738,8 @@ export async function reconcileCleanupAuditPaths() {
 }
 
 export async function importCleanupAudit() {
+  const registered = await verifyRegisteredAudit(await getKnowledgeDatabase());
+  if (registered) return registered;
   const config = getKnowledgeConfig();
   const auditPath = assertPathInsideRepository(
     path.resolve(config.repositoryRoot, 'cleanup_audit', 'decisions.jsonl')

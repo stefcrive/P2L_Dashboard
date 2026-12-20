@@ -104,55 +104,40 @@ function normalizeEngineIds(engineIds: number[] | undefined) {
   if (engineIds === undefined) return undefined;
   return Array.from(
     new Set(
-      engineIds
-        .map(Number)
-        .filter((id) => Number.isSafeInteger(id) && id > 0)
+      engineIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
     )
   ).slice(0, 50);
 }
 
-function addEngineScopeParams(
-  params: unknown[],
-  selection: EngineSelection
-) {
-  if (selection.engineIds !== undefined) {
-    const placeholders = selection.engineIds.map(
-      (id) => `$${params.push(id)}`
-    );
-    return {
-      // IN (NULL) is a valid, deliberately empty scope. Public answer routes
-      // reject an empty selection, but this keeps the lower-level API safe.
-      placeholders: placeholders.join(', ') || 'NULL',
-      requireEnabledEngine: true,
-    };
-  }
-  if (selection.engineId) {
-    return {
-      placeholders: `$${params.push(selection.engineId)}`,
-      requireEnabledEngine: false,
-    };
-  }
-  return { placeholders: undefined, requireEnabledEngine: true };
+function addEngineScopeParams(params: unknown[], selection: EngineSelection) {
+  const ids =
+    selection.engineIds ??
+    (selection.engineId === undefined ? undefined : [selection.engineId]);
+  if (ids === undefined) return 'TRUE';
+  const placeholders =
+    ids.map((id) => '$' + params.push(id)).join(', ') || 'NULL';
+  // visible_chunks already requires one enabled engine. A selected engine
+  // must itself be enabled and linked to this source.
+  return `EXISTS (SELECT 1 FROM kb.engine_sources es JOIN kb.engines e ON e.id=es.engine_id
+    WHERE es.source_id=c.source_id AND es.enabled AND e.enabled AND es.engine_id IN (${placeholders}))`;
 }
 
-function engineScope(
-  placeholders?: string,
-  requireEnabledEngine = true
+async function assertEvidenceVisible(
+  items: RetrievalEvidence[],
+  selection: EngineSelection
 ) {
-  return placeholders
-    ? `EXISTS (
-         SELECT 1 FROM kb.engine_sources es
-         ${requireEnabledEngine ? 'JOIN kb.engines e ON e.id = es.engine_id' : ''}
-         WHERE es.source_id = c.source_id
-           AND es.enabled
-           ${requireEnabledEngine ? 'AND e.enabled' : ''}
-           AND es.engine_id IN (${placeholders})
-       )`
-    : `EXISTS (
-         SELECT 1 FROM kb.engine_sources es
-         JOIN kb.engines e ON e.id = es.engine_id
-         WHERE es.source_id = c.source_id AND es.enabled AND e.enabled
-       )`;
+  if (!items.length) return;
+  const params: unknown[] = [
+    `{${items.map((item) => item.chunkId).join(',')}}`,
+  ];
+  const scope = addEngineScopeParams(params, selection);
+  const database = await getKnowledgeDatabase();
+  const { rows } = await database.query<{ n: number }>(
+    `SELECT count(*)::int n FROM kb.visible_chunks c WHERE c.id=ANY($1::bigint[]) AND ${scope}`,
+    params
+  );
+  if (Number(rows[0].n) !== items.length)
+    throw new Error('Knowledge evidence changed. Please repeat the search.');
 }
 
 function extractExactTerms(question: string) {
@@ -249,16 +234,12 @@ async function hydrateEvidence(
             va.description AS visual_description, va.alt_text AS visual_alt_text,
             va.width AS visual_width, va.height AS visual_height,
             va.bbox AS visual_bbox
-     FROM kb.chunks c
+     FROM kb.visible_chunks c
      JOIN kb.messages m ON m.id = c.message_id
      JOIN kb.sources s ON s.id = c.source_id
      LEFT JOIN kb.visual_assets va ON va.chunk_id = c.id
      WHERE c.id IN (${placeholders})
-       AND ${engineScope(scope.placeholders, scope.requireEnabledEngine)}
-       AND NOT EXISTS (
-         SELECT 1 FROM kb.review_items r
-         WHERE r.message_id = c.message_id AND r.status = 'quarantined'
-       )`,
+       AND ${scope}`,
     params
   );
   const byId = new Map(result.rows.map((row) => [Number(row.chunk_id), row]));
@@ -309,6 +290,11 @@ export async function hybridRetrieve(
   limit = 40,
   options: RetrievalOptions = {}
 ) {
+  if (
+    options.engineId !== undefined &&
+    (!Number.isSafeInteger(options.engineId) || options.engineId <= 0)
+  )
+    return [];
   const database = await getKnowledgeDatabase();
   const config = getKnowledgeConfig();
   const engineId =
@@ -342,31 +328,28 @@ export async function hybridRetrieve(
        ts_rank_cd(c.search_vector, query.broad, 32) +
        (1.5 * ts_rank_cd(c.search_vector_english, query.english_precise, 32)) +
        ts_rank_cd(c.search_vector_english, query.english_broad, 32) AS score
-     FROM kb.chunks c, query
+     FROM kb.visible_chunks c, query
      WHERE (c.search_vector @@ query.precise OR c.search_vector @@ query.broad
             OR c.search_vector_english @@ query.english_precise
             OR c.search_vector_english @@ query.english_broad)
-       AND ${engineScope(keywordScope.placeholders, keywordScope.requireEnabledEngine)}
-       AND NOT EXISTS (
-         SELECT 1 FROM kb.review_items r
-         WHERE r.message_id = c.message_id AND r.status = 'quarantined'
-       )
+       AND ${keywordScope}
      ORDER BY score DESC, c.id
      LIMIT $${keywordParams.length}`,
           keywordParams
         );
 
   let semanticRows: Array<{ id: number; score: number }> = [];
-  const embedded = await database.query<{
-    count: number;
-    model: string | null;
-  }>(
-    `SELECT count(*)::integer AS count,
-       (SELECT embedding_model FROM kb.chunks
-        WHERE embedding IS NOT NULL
-        GROUP BY embedding_model ORDER BY count(*) DESC LIMIT 1) AS model
-     FROM kb.chunks WHERE embedding IS NOT NULL`
-  );
+  const modelParams: unknown[] = [];
+  const modelScope = addEngineScopeParams(modelParams, engineSelection);
+  const embedded =
+    mode === 'text' || !hasOpenAIKey()
+      ? { rows: [] }
+      : await database.query<{ count: number; model: string | null }>(
+          `SELECT count(*)::integer AS count, c.embedding_model AS model
+       FROM kb.visible_chunks c WHERE c.embedding IS NOT NULL AND ${modelScope}
+       GROUP BY c.embedding_model ORDER BY count(*) DESC,c.embedding_model LIMIT 1`,
+          modelParams
+        );
   const embeddedCount = Number(embedded.rows[0]?.count ?? 0);
   const embeddingModel = embedded.rows[0]?.model ?? config.embeddingModel;
   if (mode !== 'text' && embeddedCount && hasOpenAIKey()) {
@@ -379,21 +362,13 @@ export async function hybridRetrieve(
       asVectorLiteral(queryEmbedding),
       embeddingModel,
     ];
-    const semanticScope = addEngineScopeParams(
-      semanticParams,
-      engineSelection
-    );
+    const semanticScope = addEngineScopeParams(semanticParams, engineSelection);
     semanticParams.push(branchLimit);
     const semanticResult = await database.query<{ id: number; score: number }>(
       `SELECT c.id, 1 - (c.embedding <=> $1::vector) AS score
-       FROM kb.chunks c
+       FROM kb.visible_chunks c
        WHERE c.embedding IS NOT NULL AND c.embedding_model = $2
-         AND ${engineScope(semanticScope.placeholders, semanticScope.requireEnabledEngine)}
-         AND NOT EXISTS (
-           SELECT 1 FROM kb.review_items r
-           WHERE r.message_id = c.message_id
-             AND r.status = 'quarantined'
-         )
+         AND ${semanticScope}
        ORDER BY c.embedding <=> $1::vector
        LIMIT $${semanticParams.length}`,
       semanticParams
@@ -419,13 +394,9 @@ export async function hybridRetrieve(
       `SELECT c.id,
          (${conditions.map((condition) => `CASE WHEN ${condition} THEN 1 ELSE 0 END`).join(' + ')})
            AS score
-       FROM kb.chunks c
+       FROM kb.visible_chunks c
        WHERE (${conditions.join(' OR ')})
-         AND ${engineScope(exactScope.placeholders, exactScope.requireEnabledEngine)}
-         AND NOT EXISTS (
-           SELECT 1 FROM kb.review_items r
-           WHERE r.message_id = c.message_id AND r.status = 'quarantined'
-         )
+         AND ${exactScope}
        ORDER BY score DESC, c.id
        LIMIT $${params.length}`,
       params
@@ -468,15 +439,20 @@ export async function getKnowledgePassage(chunkId: number) {
             va.description AS visual_description, va.alt_text AS visual_alt_text,
             va.width AS visual_width, va.height AS visual_height,
             va.bbox AS visual_bbox,
-            coalesce(array_agg(DISTINCT e.name) FILTER (WHERE e.name IS NOT NULL), '{}') AS engine_names
-     FROM kb.chunks c
+            ARRAY(SELECT DISTINCT e.name FROM kb.engines e JOIN kb.engine_sources es ON es.engine_id=e.id
+               WHERE es.source_id=c.source_id AND es.enabled AND e.enabled ORDER BY e.name) AS engine_names
+     FROM kb.visible_chunks c
      JOIN kb.messages m ON m.id = c.message_id
      JOIN kb.sources s ON s.id = c.source_id
-     LEFT JOIN kb.engine_sources es ON es.source_id = c.source_id
-     LEFT JOIN kb.engines e ON e.id = es.engine_id
      LEFT JOIN kb.visual_assets va ON va.chunk_id = c.id
-     WHERE c.id = $1
-     GROUP BY c.id, m.id, s.id, va.id`,
+     WHERE c.id = $1 OR c.id=(
+       SELECT replacement.id FROM kb.passage_history h
+       JOIN kb.visible_sources current_source ON current_source.source_path=h.source_path
+       JOIN kb.messages current_message ON current_message.source_id=current_source.id AND current_message.stable_id=h.stable_id
+       JOIN kb.visible_chunks replacement ON replacement.message_id=current_message.id
+         AND replacement.chunk_index=h.chunk_index AND replacement.content_sha256=h.content_sha256
+       WHERE h.chunk_id=$1 ORDER BY replacement.id DESC LIMIT 1
+     ) ORDER BY (c.id=$1) DESC LIMIT 1`,
     [chunkId]
   );
   const row = result.rows[0];
@@ -577,17 +553,13 @@ async function retrieveAdjacentEvidence(
   const scope = addEngineScopeParams(params, { engineIds });
   const result = await database.query<{ id: number }>(
     `SELECT DISTINCT c.id
-       FROM kb.chunks anchor
-       JOIN kb.chunks c
+       FROM kb.visible_chunks anchor
+       JOIN kb.visible_chunks c
          ON c.message_id = anchor.message_id
         AND c.chunk_index BETWEEN anchor.chunk_index - 1 AND anchor.chunk_index + 1
         AND c.id <> anchor.id
       WHERE anchor.id IN (${placeholders})
-        AND ${engineScope(scope.placeholders, scope.requireEnabledEngine)}
-        AND NOT EXISTS (
-          SELECT 1 FROM kb.review_items r
-           WHERE r.message_id = c.message_id AND r.status = 'quarantined'
-        )
+        AND ${scope}
       ORDER BY c.id
       LIMIT 8`,
     params
@@ -657,9 +629,7 @@ export async function answerKnowledgeQuestion(params: {
       error instanceof Error ? error.message.slice(0, 500) : 'Unknown error';
   }
   const retrievalResults = await Promise.all(
-    retrievalQueries.map((query) =>
-      hybridRetrieve(query, 40, retrievalOptions)
-    )
+    retrievalQueries.map((query) => hybridRetrieve(query, 40, retrievalOptions))
   );
   let evidence = retrievalResults.reduce<RetrievalEvidence[]>(
     (merged, current) => mergeEvidence(merged, current),
@@ -673,9 +643,7 @@ export async function answerKnowledgeQuestion(params: {
   const agentRounds: KnowledgeTraceRound[] = [];
 
   if (evidence.length && params.rerank !== false) {
-    const maximumRounds = params.thinking
-      ? MAX_THINKING_RETRIEVAL_ROUNDS
-      : 1;
+    const maximumRounds = params.thinking ? MAX_THINKING_RETRIEVAL_ROUNDS : 1;
     stopReason = 'max_rounds';
     for (let round = 1; round <= maximumRounds; round += 1) {
       let assessment: Awaited<ReturnType<typeof rerankEvidence>>;
@@ -852,6 +820,7 @@ export async function answerKnowledgeQuestion(params: {
     };
   }
 
+  await assertEvidenceVisible(finalEvidence, retrievalOptions);
   const generated = await generateGroundedAnswer(
     question,
     finalEvidence,
@@ -916,14 +885,22 @@ export async function answerKnowledgeQuestion(params: {
         : 'Unknown answer-verification error';
   }
 
+  await assertEvidenceVisible(finalEvidence, retrievalOptions);
   const citedIds = Array.from(
     new Set(
-      Array.from(answer.matchAll(/\[KB:(\d+)\]/g), (match) =>
-        Number(match[1])
-      )
+      Array.from(answer.matchAll(/\[KB:(\d+)\]/g), (match) => Number(match[1]))
     )
   );
   const invalidCitations = citedIds.filter((id) => !validIds.has(id));
+  if (
+    invalidCitations.length ||
+    (!citedIds.length &&
+      !/I don't have enough information in the knowledge base/i.test(answer))
+  ) {
+    answer =
+      "I don't have enough information in the knowledge base to answer this question.";
+    citedIds.length = 0;
+  }
   const abstained =
     /^\s*(?:#{1,6}\s+)?I don't have enough information in the knowledge base/i.test(
       answer
