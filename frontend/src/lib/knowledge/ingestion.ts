@@ -253,40 +253,104 @@ export async function createIngestionJob(options: IngestionJobOptions) {
   });
 }
 
+type Claim = { id: number; version: number };
+class LostClaim extends Error {
+  constructor() {
+    super('This file was reclaimed by another worker.');
+  }
+}
+
+async function lockClaim(tx: Queryable, file: Claim) {
+  const { rows } = await tx.query(
+    "SELECT id FROM kb.job_files WHERE id=$1 AND claim_version=$2 AND status='running' FOR UPDATE",
+    [file.id, file.version]
+  );
+  if (!rows.length) throw new LostClaim();
+}
+
 async function updateStages(
   database: Queryable,
   jobId: number,
-  fileId: number,
+  file: Claim,
   stage: string
 ) {
-  await database.query(
-    `UPDATE kb.ingestion_jobs
-       SET status = CASE
-             WHEN status IN ('paused', 'cancelled') THEN status
-             ELSE 'running'
-           END,
-           stage = $2, started_at = coalesce(started_at, now()),
-           heartbeat_at = now(), updated_at = now()
-     WHERE id = $1`,
-    [jobId, stage]
+  const { rows } = await database.query(
+    `WITH updated AS (
+    UPDATE kb.job_files SET stage=$3,updated_at=now()
+    WHERE id=$1 AND claim_version=$2 AND status='running' RETURNING job_id
+   )
+   UPDATE kb.ingestion_jobs SET stage=$3,heartbeat_at=now(),updated_at=now()
+   WHERE id=$4 AND id IN (SELECT job_id FROM updated) RETURNING id`,
+    [file.id, file.version, stage, jobId]
   );
-  await database.query(
-    `UPDATE kb.job_files SET stage = $2, updated_at = now() WHERE id = $1`,
-    [fileId, stage]
+  if (!rows.length) throw new LostClaim();
+}
+
+function validBatch(value: unknown, count: number): value is number[][] {
+  return (
+    Array.isArray(value) &&
+    value.length === count &&
+    value.every(
+      (v) => Array.isArray(v) && v.length === 1024 && v.every(Number.isFinite)
+    )
   );
+}
+
+// Only vectors and an input fingerprint are durable. A job restart can use a
+// completed batch only for identical input, model, parser and review decisions.
+async function embedBatch(
+  file: Claim,
+  start: number,
+  texts: string[],
+  model: string,
+  dimensions: number,
+  stamp: string
+) {
+  const db = await getKnowledgeDatabase();
+  const fingerprint = sha256(JSON.stringify([model, dimensions, stamp, texts]));
+  const { rows } = await db.query<{ vectors: number[][] | null }>(
+    `SELECT array_to_json(b.vectors) AS vectors FROM kb.job_files f
+    LEFT JOIN kb.embedding_batches b ON b.file_id=f.id AND b.batch_start=$3 AND b.fingerprint=$4
+    WHERE f.id=$1 AND f.claim_version=$2 AND f.status='running'`,
+    [file.id, file.version, start, fingerprint]
+  );
+  if (!rows[0]) throw new LostClaim();
+  const cached = rows[0].vectors;
+  if (validBatch(cached, texts.length)) return cached;
+  // Never wait on the provider with an open database transaction.
+  const vectors = await createEmbeddings(texts, model, dimensions);
+  if (!validBatch(vectors, texts.length))
+    throw new Error(
+      'Invalid or incomplete embeddings. Previous version retained.'
+    );
+  await db.transaction(async (tx) => {
+    await lockClaim(tx, file);
+    await tx.query(
+      `INSERT INTO kb.embedding_batches(file_id,batch_start,fingerprint,vectors)
+     VALUES($1,$2,$3,$4::real[][])
+     ON CONFLICT(file_id,batch_start) DO UPDATE SET fingerprint=excluded.fingerprint,vectors=excluded.vectors`,
+      [
+        file.id,
+        start,
+        fingerprint,
+        '{' + vectors.map((v) => '{' + v.join(',') + '}').join(',') + '}',
+      ]
+    );
+    await tx.query(
+      `WITH updated AS (
+     UPDATE kb.job_files SET embedded_chunks=$2, updated_at=now() WHERE id=$1 RETURNING job_id)
+     UPDATE kb.ingestion_jobs SET heartbeat_at=now(),updated_at=now() WHERE id IN (SELECT job_id FROM updated)`,
+      [file.id, start + texts.length]
+    );
+  });
+  return vectors;
 }
 
 async function claimNextFile(jobId: number) {
   const database = await getKnowledgeDatabase();
   return database.transaction(async (transaction) => {
-    const jobResult = await transaction.query<{
-      status: JobStatus;
-      running_files: number;
-    }>(
-      `SELECT j.status,
-         (SELECT count(*)::integer FROM kb.job_files f
-           WHERE f.job_id = j.id AND f.status = 'running') AS running_files
-       FROM kb.ingestion_jobs j WHERE j.id = $1 FOR UPDATE`,
+    const jobResult = await transaction.query<{ status: JobStatus }>(
+      'SELECT status FROM kb.ingestion_jobs WHERE id=$1 FOR UPDATE',
       [jobId]
     );
     const job = jobResult.rows[0];
@@ -298,9 +362,13 @@ async function claimNextFile(jobId: number) {
     ) {
       return null;
     }
-    if (Number(job.running_files) > 0) {
-      return { busy: true as const };
-    }
+    // Read after acquiring the job lock so a waiting PostgreSQL claimant
+    // observes the winner's file update under READ COMMITTED.
+    const running = await transaction.query(
+      "SELECT 1 FROM kb.job_files WHERE job_id=$1 AND status='running' LIMIT 1",
+      [jobId]
+    );
+    if (running.rows.length) return { busy: true as const };
     const next = await transaction.query<{
       id: number;
       source_path: string;
@@ -316,10 +384,9 @@ async function claimNextFile(jobId: number) {
     );
     const file = next.rows[0];
     if (!file) return null;
-    await transaction.query(
-      `UPDATE kb.job_files
-       SET status = 'running', stage = 'parse', started_at = now(), updated_at = now()
-       WHERE id = $1`,
+    const claim = await transaction.query<{ claim_version: number }>(
+      `UPDATE kb.job_files SET status='running',stage='parse',started_at=now(),updated_at=now(),claim_version=claim_version+1
+         WHERE id=$1 RETURNING claim_version`,
       [file.id]
     );
     await transaction.query(
@@ -331,6 +398,7 @@ async function claimNextFile(jobId: number) {
     );
     return {
       busy: false as const,
+      version: Number(claim.rows[0].claim_version),
       id: Number(file.id),
       sourcePath: file.source_path,
       sourceName: file.source_name,
@@ -471,6 +539,7 @@ async function findReusableSource(
 }
 
 async function persistFile(params: {
+  file: Claim;
   sourceId: number | null;
   relativeSourcePath: string;
   sourceName: string;
@@ -495,6 +564,7 @@ async function persistFile(params: {
   const database = await getKnowledgeDatabase();
   let embeddingCursor = 0;
   return database.transaction(async (transaction) => {
+    await lockClaim(transaction, params.file);
     await transaction.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
       params.relativeSourcePath,
     ]);
@@ -789,6 +859,22 @@ async function persistFile(params: {
         }),
       ]
     );
+    await transaction.query(
+      `UPDATE kb.job_files SET status='completed', stage='complete',message_count=$2,
+         chunk_count=$3, embedded_chunks=$4,warning_count=$5,finished_at=now(),updated_at=now()
+       WHERE id=$1`,
+      [
+        params.file.id,
+        params.messages.length,
+        chunkCount,
+        params.embeddings.length,
+        warningCount,
+      ]
+    );
+    await transaction.query(
+      'DELETE FROM kb.embedding_batches WHERE file_id=$1',
+      [params.file.id]
+    );
     return { sourceId, chunkCount, warningCount };
   });
 }
@@ -874,17 +960,17 @@ export async function processJobStep(jobId: number) {
     await hydrateKnowledgePath(file.sourcePath);
     const rawBuffer = await fs.readFile(file.sourcePath);
     const fileSha = sha256(rawBuffer);
-    await database.query(`UPDATE kb.job_files SET sha256 = $2 WHERE id = $1`, [
-      file.id,
-      fileSha,
-    ]);
+    await database.query(
+      `UPDATE kb.job_files SET sha256 = $2 WHERE id = $1 AND claim_version=$3 AND status='running'`,
+      [file.id, fileSha, file.version]
+    );
 
     const config = getKnowledgeConfig();
     const relativeSourcePath = path
       .relative(config.repositoryRoot, file.sourcePath)
       .split(path.sep)
       .join('/');
-    await updateStages(database, jobId, file.id, 'parse');
+    await updateStages(database, jobId, file, 'parse');
     const parsedDocument = await parseKnowledgeDocument(
       file.sourcePath,
       rawBuffer,
@@ -917,28 +1003,34 @@ export async function processJobStep(jobId: number) {
       options.technical_review_enabled
     );
     if (reusable.reusable) {
-      if (options.engine_id && reusable.sourceId) {
-        await database.query(
-          `INSERT INTO kb.engine_sources (engine_id, source_id, enabled)
+      await database.transaction(async (tx) => {
+        await lockClaim(tx, file);
+        if (options.engine_id && reusable.sourceId) {
+          await tx.query(
+            `INSERT INTO kb.engine_sources (engine_id, source_id, enabled)
            VALUES ($1, $2, true)
            ON CONFLICT (engine_id, source_id)
            DO NOTHING`,
-          [options.engine_id, reusable.sourceId]
-        );
-      }
-      await database.query(
-        `UPDATE kb.job_files
+            [options.engine_id, reusable.sourceId]
+          );
+        }
+        await tx.query(
+          `UPDATE kb.job_files
          SET status = 'skipped', stage = 'complete', finished_at = now(), updated_at = now()
          WHERE id = $1`,
-        [file.id]
-      );
+          [file.id]
+        );
+        await tx.query('DELETE FROM kb.embedding_batches WHERE file_id=$1', [
+          file.id,
+        ]);
+      });
       return { ...(await finalizeJob(jobId)), processed: true, skipped: true };
     }
 
-    await updateStages(database, jobId, file.id, 'clean');
+    await updateStages(database, jobId, file, 'clean');
     let enrichments = new Map<string, EnrichmentResult>();
     if (options.mode === 'enriched') {
-      await updateStages(database, jobId, file.id, 'enrich');
+      await updateStages(database, jobId, file, 'enrich');
       enrichments = await enrichMessages(messages, options.enrichment_model!);
     }
 
@@ -951,20 +1043,23 @@ export async function processJobStep(jobId: number) {
         enrichments,
       });
       if (pendingReview > 0) {
-        await database.query(
-          `UPDATE kb.job_files
+        await database.transaction(async (tx) => {
+          await lockClaim(tx, file);
+          await tx.query(
+            `UPDATE kb.job_files
            SET status = 'queued', stage = 'clean', warning_count = $2,
                embedded_chunks = 0, updated_at = now()
            WHERE id = $1`,
-          [file.id, pendingReview]
-        );
-        await database.query(
-          `UPDATE kb.ingestion_jobs
+            [file.id, pendingReview]
+          );
+          await tx.query(
+            `UPDATE kb.ingestion_jobs
            SET status = 'paused', stage = 'clean', current_file = NULL,
                heartbeat_at = now(), updated_at = now()
            WHERE id = $1`,
-          [jobId]
-        );
+            [jobId]
+          );
+        });
         return {
           finished: false,
           status: 'paused' as const,
@@ -994,7 +1089,7 @@ export async function processJobStep(jobId: number) {
     }
     const embeddings: number[][] = [];
     if (options.mode !== 'parse_only') {
-      await updateStages(database, jobId, file.id, 'embed');
+      await updateStages(database, jobId, file, 'embed');
       for (
         let index = 0;
         index < allChunks.length;
@@ -1002,24 +1097,19 @@ export async function processJobStep(jobId: number) {
       ) {
         const batch = allChunks.slice(index, index + EMBEDDING_BATCH_SIZE);
         embeddings.push(
-          ...(await createEmbeddings(
-            batch.map((chunk) => chunk.contextualContent),
+          ...(await embedBatch(
+            file,
+            index,
+            batch.map((c) => c.contextualContent),
             options.embedding_model!,
-            Number(options.embedding_dimensions)
+            Number(options.embedding_dimensions),
+            JSON.stringify([fileSha, parsedDocument.parserVersion, plan.stamp])
           ))
-        );
-        await database.query(
-          `UPDATE kb.job_files SET embedded_chunks = $2, updated_at = now() WHERE id = $1`,
-          [file.id, embeddings.length]
-        );
-        await database.query(
-          `UPDATE kb.ingestion_jobs SET heartbeat_at = now(), updated_at = now() WHERE id = $1`,
-          [jobId]
         );
       }
     }
 
-    await updateStages(database, jobId, file.id, 'index');
+    await updateStages(database, jobId, file, 'index');
     const stat = await fs.stat(file.sourcePath);
     if (
       !allChunks.length ||
@@ -1033,6 +1123,7 @@ export async function processJobStep(jobId: number) {
         'Invalid or incomplete embeddings. Previous version retained.'
       );
     const persisted = await persistFile({
+      file,
       originalMessages: parsedMessages,
       publicationStamp: plan.stamp,
       sourceId: reusable.sourceId,
@@ -1054,20 +1145,6 @@ export async function processJobStep(jobId: number) {
       engineId: options.engine_id ? Number(options.engine_id) : null,
       technicalReviewEnabled: options.technical_review_enabled,
     });
-    await database.query(
-      `UPDATE kb.job_files SET
-         status = 'completed', stage = 'complete', message_count = $2,
-         chunk_count = $3, embedded_chunks = $4, warning_count = $5,
-         finished_at = now(), updated_at = now()
-       WHERE id = $1`,
-      [
-        file.id,
-        messages.length,
-        persisted.chunkCount,
-        embeddings.length,
-        persisted.warningCount,
-      ]
-    );
     return {
       ...(await finalizeJob(jobId)),
       processed: true,
@@ -1078,18 +1155,21 @@ export async function processJobStep(jobId: number) {
   } catch (error) {
     const message =
       error instanceof Error ? error.message : 'Unknown ingestion failure.';
-    await database.query(
-      `UPDATE kb.job_files SET
-         status = 'failed', error = $2, finished_at = now(), updated_at = now()
-       WHERE id = $1`,
-      [file.id, message.slice(0, 4_000)]
+    const failed = await database.query(
+      `WITH owner AS (
+        UPDATE kb.job_files SET status='failed', error=$2,finished_at=now(),updated_at=now()
+        WHERE id=$1 AND claim_version=$3 AND status='running' RETURNING job_id)
+       UPDATE kb.ingestion_jobs SET last_error=$2,heartbeat_at=now(),updated_at=now()
+       WHERE id IN (SELECT job_id FROM owner) RETURNING id`,
+      [file.id, message.slice(0, 4000), file.version]
     );
-    await database.query(
-      `UPDATE kb.ingestion_jobs SET
-         last_error = $2, heartbeat_at = now(), updated_at = now()
-       WHERE id = $1`,
-      [jobId, message.slice(0, 4_000)]
-    );
+    if (!failed.rows.length)
+      return {
+        finished: false,
+        status: 'running',
+        processed: false,
+        busy: true,
+      };
     return {
       ...(await finalizeJob(jobId)),
       processed: true,

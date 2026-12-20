@@ -1,4 +1,4 @@
-export const KNOWLEDGE_SCHEMA_VERSION = 7;
+export const KNOWLEDGE_SCHEMA_VERSION = 8;
 
 export const KNOWLEDGE_SCHEMA_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -426,5 +426,74 @@ JOIN kb.visible_messages m ON m.id=c.message_id AND m.source_id=c.source_id;
 
 INSERT INTO kb.schema_migrations (version,description)
 VALUES (7,'Versioned cleanup decisions and shared knowledge visibility')
+ON CONFLICT (version) DO NOTHING;
+
+-- Knowledge retrieval and recovery v8.
+ALTER TABLE kb.job_files ADD COLUMN IF NOT EXISTS claim_version integer NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS kb.embedding_batches (
+  file_id bigint NOT NULL REFERENCES kb.job_files(id) ON DELETE CASCADE,
+  batch_start integer NOT NULL CHECK(batch_start >= 0),
+  fingerprint text NOT NULL CHECK(length(fingerprint)=64),
+  vectors real[][] NOT NULL CHECK(array_ndims(vectors)=2 AND array_length(vectors,2)=1024),
+  PRIMARY KEY(file_id,batch_start)
+);
+
+-- Keep document frequencies scoped to visible evidence at query time. Storing
+-- lexical counts separately avoids rewriting chunks, vectors and citation IDs.
+CREATE TABLE IF NOT EXISTS kb.bm25_documents (
+  chunk_id bigint PRIMARY KEY REFERENCES kb.chunks(id) ON DELETE CASCADE,
+  frequencies jsonb NOT NULL,
+  token_count integer NOT NULL CHECK(token_count >= 0)
+);
+
+CREATE OR REPLACE FUNCTION kb.lexical_tokens(input_text text)
+RETURNS SETOF text LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $tokens$
+  SELECT hit[1] FROM regexp_matches(
+    lower(regexp_replace(input_text, '[δ∆]', ' d', 'g')),
+    '[[:alnum:]]+(?:[.][0-9]+)*', 'g') AS hit
+  WHERE length(hit[1]) BETWEEN 1 AND 80
+    AND hit[1] <> ALL(string_to_array(
+      'a an the at it will was or to after are of this did is during that which what on where its and from if do how in for were as be when why i would by someone about can these does than with have could they been might between so', ' '))
+$tokens$;
+
+CREATE OR REPLACE FUNCTION kb.lexical_counts(subject_text text, body text, meta jsonb)
+RETURNS TABLE(frequencies jsonb, token_count integer)
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $counts$
+  SELECT coalesce(jsonb_object_agg(term,n),'{}'::jsonb),coalesce(sum(n),0)::integer
+  FROM (
+    SELECT term,count(*)::integer n FROM kb.lexical_tokens(
+      coalesce(subject_text,'') || ' ' || body || ' ' ||
+      CASE WHEN meta->>'sourceFormat' IN ('pdf_docling','pdf_text')
+        THEN left(coalesce(nullif(meta->>'sectionHeading',''),body),140)
+        ELSE '' END
+    ) AS term GROUP BY term
+  ) counts
+$counts$;
+
+CREATE OR REPLACE FUNCTION kb.sync_lexical_counts()
+RETURNS trigger LANGUAGE plpgsql AS $sync$
+BEGIN
+  INSERT INTO kb.bm25_documents
+    SELECT NEW.id, counts.* FROM kb.lexical_counts(NEW.subject,NEW.content,NEW.metadata) counts
+  ON CONFLICT (chunk_id) DO UPDATE SET
+    frequencies=excluded.frequencies,token_count=excluded.token_count;
+  RETURN NEW;
+END
+$sync$;
+CREATE OR REPLACE TRIGGER sync_lexical_counts
+AFTER INSERT OR UPDATE OF subject,content,metadata ON kb.chunks
+FOR EACH ROW EXECUTE FUNCTION kb.sync_lexical_counts();
+
+INSERT INTO kb.bm25_documents
+SELECT c.id,counts.* FROM (
+  SELECT id,subject,content,metadata FROM kb.chunks c
+  WHERE NOT EXISTS (SELECT FROM kb.bm25_documents d WHERE d.chunk_id=c.id)
+) c CROSS JOIN LATERAL kb.lexical_counts(c.subject,c.content,c.metadata) counts
+ON CONFLICT (chunk_id) DO NOTHING;
+CREATE INDEX IF NOT EXISTS kb_bm25_lexemes ON kb.bm25_documents USING gin(frequencies);
+
+INSERT INTO kb.schema_migrations (version,description)
+VALUES (8,'Visibility-scoped BM25, durable embedding batches and versioned worker claims')
 ON CONFLICT (version) DO NOTHING;
 `;

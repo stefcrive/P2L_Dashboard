@@ -306,3 +306,222 @@ test('archive ingestion requires a manifest and exact reviewed fingerprints befo
     1
   );
 });
+
+test('only equation coefficients bypass PDF phone masking', () => {
+  const { maskPersonalData, maskPdfPersonalData } = modules(null, '').get(
+    'parser'
+  );
+  const math =
+    'α = 1.00921 4.11,\nδ18Ol = (1.00921)(1000 + δ18Ov) − 1000\nK = 0.00037591\n0.001234567\t=';
+  assert.equal(maskPdfPersonalData(math), math);
+  assert.match(maskPersonalData(math), /phone redacted/);
+  for (const input of [
+    'Tel = 1.12345678',
+    'Fax = 32.12345678',
+    'Contact: +55 (11) 99999-0255',
+    'K = 123-456-7890',
+    '1.12345678',
+    'phone +1 425 555 0100',
+  ]) {
+    assert.match(maskPdfPersonalData(input), /phone redacted/);
+  }
+  assert.equal(
+    maskPdfPersonalData('K = 0.00235671\nuser@example.org'),
+    'K = 0.00235671\n[email redacted]'
+  );
+});
+
+test('BM25 uses visible corpus statistics, handles exact tokens and updates atomically', async (t) => {
+  const { db, get, model, first, write, index, engine, chunk } = await setup(t);
+  model.hasOpenAIKey = () => false;
+  const rank = async (q, engineId = engine) =>
+    (await get('retrieval').hybridRetrieve(q, 10, { engineId })).map(
+      (x) => x.chunkId
+    );
+  assert.deepEqual(await rank('pressure'), [chunk]);
+  assert.deepEqual(await rank('notarealwordxyz'), []);
+  assert.equal(
+    Number((await first('SELECT count(*) n FROM kb.bm25_documents')).n),
+    1
+  );
+  await db.query(
+    "UPDATE kb.chunks SET content='Sensitivity at δ13C with 1009450 and KF-21' WHERE id=$1",
+    [chunk]
+  );
+  assert.deepEqual(await rank('1009450'), [chunk]);
+  assert.deepEqual(await rank('d13c'), [chunk]);
+  assert.deepEqual(await rank('pressure'), []);
+  await db.exec('UPDATE kb.engines SET enabled=false');
+  assert.deepEqual(await rank('1009450'), []);
+  await db.exec('UPDATE kb.engines SET enabled=true');
+  write('New calibration test in replacement.');
+  model.hasOpenAIKey = () => true;
+  const r = await index(600);
+  assert(!r.failed, r.error);
+  model.hasOpenAIKey = () => false;
+  assert.deepEqual(await rank('1009450'), []);
+  assert.equal((await rank('replacement')).length, 1);
+  await db.exec('DELETE FROM kb.chunks');
+  assert.equal(
+    Number((await first('SELECT count(*) n FROM kb.bm25_documents')).n),
+    0
+  );
+});
+
+test('verification requires direct support, the cited excerpt and an available verifier', async (t) => {
+  const { get, model, chunk } = await setup(t);
+  const ask = () =>
+    get('retrieval').answerKnowledgeQuestion({
+      question: 'Kiel',
+      rerank: false,
+    });
+  const answer = 'The standard is 12 mV [KB:' + chunk + '].';
+  model.generateGroundedAnswer = async () => ({ answer, generationMs: 1 });
+  const good = {
+    supported: true,
+    answersQuestion: true,
+    verifiedAnswer: answer,
+    unsupportedClaims: [],
+    support: [{ chunkId: chunk, quote: 'standard voltage at 12 mV' }],
+    rationale: 'Supported.',
+    verificationMs: 1,
+  };
+  const unavailable = await ask();
+  assert(unavailable.meta.abstained);
+  assert.equal(unavailable.meta.verificationSupported, false);
+  for (const change of [
+    { supported: false },
+    { answersQuestion: false },
+    { unsupportedClaims: ['bad claim'] },
+    { support: [] },
+    { support: [{ chunkId: chunk, quote: 'standard voltage at 99 mV' }] },
+    { verifiedAnswer: answer + ' [KB:98765432]' },
+    { verifiedAnswer: 'No citation' },
+    { verifiedAnswer: answer + ' [KB:bad]' },
+  ]) {
+    model.verifyGroundedAnswer = async () => ({ ...good, ...change });
+    const response = await ask();
+    assert(response.meta.abstained);
+    assert.equal(response.meta.citationCount, 0);
+  }
+  model.verifyGroundedAnswer = async () => good;
+  const checked = await ask();
+  assert.equal(checked.answer, answer);
+  assert.equal(checked.meta.citationCount, 1);
+});
+
+test('a completed batch survives a database reopen and a stale claimant cannot replace its successor', async (t) => {
+  const work = mkdtempSync(path.join(tmpdir(), 'p2l-restart-'));
+  const open = () =>
+    PGlite.create(path.join(work, 'db'), { extensions: { pg_trgm, vector } });
+  let db = await open();
+  t.after(async () => {
+    await db.close();
+    rmSync(work, { recursive: true, force: true });
+  });
+  let api = modules(db, work);
+  await db.exec(api.get('schema').KNOWLEDGE_SCHEMA_SQL);
+  const file = path.join(work, 'restart.txt');
+  const engine = Number(
+    (await db.query('SELECT id FROM kb.engines LIMIT 1')).rows[0].id
+  );
+  const ingest = () => api.get('ingestion');
+  const create = async (seq) => {
+    writeFileSync(
+      file,
+      Array.from(
+        { length: 68 },
+        (_, i) =>
+          'Subject: calibration ' +
+          i +
+          '\nAuthor: Test\nDate: 1 January 2025\n' +
+          '='.repeat(50) +
+          '\nCalibration gas signal ' +
+          i +
+          ' run ' +
+          seq +
+          ' for isotope test.\n' +
+          '='.repeat(50) +
+          '\n'
+      ).join('\n')
+    );
+    const { jobId } = await ingest().createIngestionJob({
+      sourcePath: file,
+      engineId: engine,
+      mode: 'indexed',
+      technicalReviewEnabled: false,
+      chunkTargetTokens: 600,
+      chunkOverlapTokens: 90,
+      embeddingModel: 'fixture',
+      embeddingDimensions: 1024,
+    });
+    return jobId;
+  };
+  const batches = async () =>
+    Number(
+      (await db.query('SELECT count(*) n FROM kb.embedding_batches')).rows[0].n
+    );
+  const expire = async (id) => {
+    await db.query(
+      "UPDATE kb.ingestion_jobs SET heartbeat_at=now()-interval '50 minutes' WHERE id=$1",
+      [id]
+    );
+    await ingest().controlIngestionJob(id, 'resume');
+  };
+  for (const seq of [1, 2]) {
+    const id = await create(seq);
+    const calls = [];
+    let entered, release;
+    const pending = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const suspended = new Promise((resolve) => {
+      release = resolve;
+    });
+    const mock = async (inputs) => {
+      if (calls.length === 1) {
+        entered();
+        await suspended;
+      }
+      calls.push(inputs.length);
+      return inputs.map(() => embedding);
+    };
+    api.model.createEmbeddings = mock;
+    const first = ingest().processJobStep(id);
+    await Promise.race([
+      pending,
+      first.then((result) => assert.fail(result.error || 'No second batch')),
+    ]);
+    assert.equal(await batches(), 1);
+    assert((await ingest().processJobStep(id)).busy);
+    if (seq === 1) {
+      // The first worker never returns. Close and reopen the on-disk store.
+      await db.close();
+      db = await open();
+      api = modules(db, work);
+    }
+    api.model.createEmbeddings = async (inputs) => {
+      calls.push(inputs.length);
+      return inputs.map(() => embedding);
+    };
+    await expire(id);
+    const retry = await ingest().processJobStep(id);
+    assert.ok(!retry.failed, retry.error);
+    assert.deepEqual(calls, [32, 32, 4]);
+    assert.equal(await batches(), 0);
+    if (seq === 2) {
+      release();
+      assert((await first).busy);
+    }
+    assert.equal(
+      (await db.query('SELECT status FROM kb.job_files WHERE job_id=$1', [id]))
+        .rows[0].status,
+      'completed'
+    );
+    assert.equal(
+      (await db.query('SELECT count(*)::int n FROM kb.visible_chunks')).rows[0]
+        .n,
+      68
+    );
+  }
+});

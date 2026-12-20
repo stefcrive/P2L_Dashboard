@@ -37,6 +37,22 @@ export function maskPersonalData(value: string) {
     .replace(PHONE_PATTERN, '[phone redacted]');
 }
 
+// PDF equation coefficients are often concatenated with a printed equation
+// number, e.g. "= 1.00920 4.11". Never relax contact masking in correspondence.
+export function maskPdfPersonalData(value: string) {
+  return value.replace(EMAIL_PATTERN, '[email redacted]').replace(
+    PHONE_PATTERN,
+    (candidate: string, at: number, text: string) => {
+      const left=text.slice(Math.max(0,at-120),at).split('\n').pop() ?? ''
+      const right=text.slice(at+candidate.length,at+candidate.length+120).split('\n')[0]
+      const contact=/\b(?:tel(?:ephone)?|fone|phone|mobile|whatsapp|fax|call|contact|celular|telefone)\b/i.test(left+' '+right)
+      const equation=/[=±×][ \t]*\(?[ \t]*$/.test(left)||/^[ \t]*(?:[=±×‰]|\\times)/.test(right)
+      const coefficient=/^\d{1,3}\.\d{4,12}(?:[ \t]+\d{1,2}\.\d{1,3}|\)\(\d{3,4})?$/.test(candidate)
+      return coefficient && equation && !contact ? candidate : '[phone redacted]'
+    }
+  )
+}
+
 function normalizeSubject(subject: string) {
   let normalized = subject.normalize('NFC').trim();
   while (/^(?:re|fw|fwd)\s*:/i.test(normalized)) {

@@ -91,15 +91,29 @@ Uploaded batches are copied to `.local-data/knowledge-uploads/<batch-id>` so the
 
 ## Retrieval and answers
 
-The first pass retrieves up to 40 candidates from:
+Hybrid retrieval fuses BM25 and pgvector cosine ranks with equal weight. Each branch contributes up to 120 candidates for a 40-result search. The lexical index stores per-chunk term counts in `kb.bm25_documents`. A trigger maintains them when a chunk changes and the foreign key removes them with the chunk. The scorer calculates corpus statistics from the visible passages in the selected engines. It includes subjects and PDF heading context. It does not copy text between conversations.
 
-1. cosine similarity over `vector(1024)`;
-2. weighted PostgreSQL full-text search, with a broad OR fallback for recall;
-3. trigram-backed exact technical identifiers.
+Text-only search retains the PostgreSQL full-text and substring branches. Set the server environment variable `KNOWLEDGE_HYBRID_RANKING=legacy` to restore those branches alongside vectors on subsequent hybrid requests. Keep the additive schema in place for both versions.
 
-The lists are fused with Reciprocal Rank Fusion. At most two chunks per message survive the diversity pass. An LLM reranker then selects answer evidence. If it determines a necessary fact is missing, the system can execute one focused refinement query before generating the answer.
+The answer verifier must confirm that the evidence answers the question, has no outstanding unsupported claim, and includes an exact supporting excerpt for each cited passage. Excerpts are checked against the retrieved body after whitespace and Unicode normalization. The service abstains when verification fails or is unavailable. A matched excerpt establishes provenance. Review answer correctness separately.
 
-The answer prompt permits only retrieved evidence, requires inline `[KB:<chunk-id>]` citations, exposes conflicts and dates, and requires abstention when the archive is insufficient. Query traces store retrieved IDs, cited IDs, latency, refinement state, and abstention.
+PDF text extraction now preserves decimal coefficients in equation positions while retaining email and telephone masking. Existing PDFs keep their prior index until an authorized reprocessing job publishes a replacement. The PDF parser version changes separately from the conversation parser.
+
+### Recovery and hosted installation
+
+A successful embedding batch saves its vectors and fingerprint to `kb.embedding_batches`. A retry of that file can reuse the batch if its inputs, model, dimensions, parser, source digest and approved message set match. A new claim supersedes an old worker. The same transaction publishes the index, completes the file and removes its checkpoints. Deleting the job also removes its checkpoints. An external request interrupted before the checkpoint commits could still incur a duplicate charge. Enrichment and visual extraction are outside this mechanism.
+
+Offline stores install schema 8 on open. For hosted upgrades from schema 7, take a verified backup and use a disposable restore before deploying application code. Run the following from the repository root, substituting the folder names printed by the first two commands.
+
+```powershell
+node scripts/lab-backup.mjs capture
+node scripts/lab-backup.mjs restore-copy <backup>
+node scripts/migrate-knowledge-v8.mjs --test <backup> <restore-copy>
+node scripts/migrate-knowledge-v8.mjs --apply <backup>
+node scripts/migrate-knowledge-v8.mjs --check
+```
+
+The installer checks for active work, preserves review and visibility counts, and backfills lexical data from existing chunks. It does not run models or start paused jobs. Run `node --test scripts/knowledge-publication.test.mjs` for retrieval, restart, publication and citation checks.
 
 ## Model choices
 

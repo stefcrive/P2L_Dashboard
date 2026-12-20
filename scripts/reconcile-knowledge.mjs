@@ -322,7 +322,8 @@ async function install() {
   const { files, bindings } = JSON.parse(gunzipSync(data));
   const schema = load('schema').KNOWLEDGE_SCHEMA_SQL;
   const sql = schema.slice(
-    schema.indexOf('-- Knowledge publication policy v7.')
+    schema.indexOf('-- Knowledge publication policy v7.'),
+    schema.indexOf('-- Knowledge retrieval and recovery v8.')
   );
   check(
     sql.startsWith('-- Knowledge publication policy v7.'),
@@ -370,7 +371,9 @@ async function install() {
       (await one('SELECT max(version) v FROM kb.schema_migrations')).v
     );
     check(
-      mode === '--check' ? v === 7 : v === 6 || (test && v === 7),
+      mode === '--check'
+        ? [7, 8].includes(v)
+        : v === 6 || (test && [7, 8].includes(v)),
       'Unexpected knowledge schema version'
     );
     if (mode !== '--check') {

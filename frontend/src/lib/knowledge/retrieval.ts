@@ -140,6 +140,29 @@ async function assertEvidenceVisible(
     throw new Error('Knowledge evidence changed. Please repeat the search.');
 }
 
+// Apply scope before calculating document frequency or average length. A
+// disabled engine must not change the order of another engine's results.
+function bm25Query(scope: string, limitIndex: number) {
+  return `WITH terms AS MATERIALIZED (
+    SELECT DISTINCT token FROM kb.lexical_tokens($1) token ORDER BY token LIMIT 48
+  ), eligible AS MATERIALIZED (
+    SELECT c.id,d.token_count FROM kb.visible_chunks c
+    JOIN kb.bm25_documents d ON d.chunk_id=c.id WHERE ${scope}
+  ), stats AS MATERIALIZED (
+    -- PostgreSQL can otherwise rescan all eligible rows once per matching term.
+    SELECT count(*) AS n, greatest(1,avg(token_count)::float8) AS mean_length FROM eligible
+  ), postings AS MATERIALIZED (
+    SELECT d.chunk_id,t.token,(d.frequencies->>t.token)::int AS tf
+    FROM terms t JOIN kb.bm25_documents d ON d.frequencies ? t.token
+  ), matches AS (
+    SELECT e.id,e.token_count,p.token,p.tf,count(*) OVER (PARTITION BY p.token) AS df
+    FROM eligible e JOIN postings p ON p.chunk_id=e.id
+  )
+  SELECT id,sum(ln(1.0+(n-df+0.5)::float8/(df+0.5)) *
+    (2.2*tf)/(tf+1.2*(0.25+0.75*token_count/mean_length))) AS score
+  FROM matches CROSS JOIN stats GROUP BY id ORDER BY score DESC,id LIMIT $${limitIndex}`;
+}
+
 function extractExactTerms(question: string) {
   const specialized = [
     ...Array.from(
@@ -310,14 +333,20 @@ export async function hybridRetrieve(
   // crowd out by nearby passages from the same long document.
   const branchLimit = Math.max(limit * 3, 120);
 
-  const keywordParams: unknown[] = [question, broadTsQuery(question)];
+  const bm25 =
+    mode === 'hybrid' && process.env.KNOWLEDGE_HYBRID_RANKING !== 'legacy';
+  const keywordParams: unknown[] = bm25
+    ? [question]
+    : [question, broadTsQuery(question)];
   const keywordScope = addEngineScopeParams(keywordParams, engineSelection);
   keywordParams.push(branchLimit);
   const keywordResult =
     mode === 'semantic'
       ? { rows: [] as Array<{ id: number; score: number }> }
       : await database.query<{ id: number; score: number }>(
-          `WITH query AS (
+          bm25
+            ? bm25Query(keywordScope, keywordParams.length)
+            : `WITH query AS (
        SELECT websearch_to_tsquery('simple'::regconfig, $1) AS precise,
               to_tsquery('simple'::regconfig, $2) AS broad,
               websearch_to_tsquery('english'::regconfig, $1) AS english_precise,
@@ -378,7 +407,7 @@ export async function hybridRetrieve(
 
   const exactTerms = extractExactTerms(question);
   let exactRows: Array<{ id: number; score: number }> = [];
-  if (mode !== 'semantic' && exactTerms.length) {
+  if (!bm25 && mode !== 'semantic' && exactTerms.length) {
     const conditions: string[] = [];
     const params: unknown[] = [];
     for (const term of exactTerms) {
@@ -577,6 +606,43 @@ async function retrieveAdjacentEvidence(
     ])
   );
   return hydrateEvidence(ids, scores, { engineIds });
+}
+
+function validatedAnswer(
+  check: Awaited<ReturnType<typeof verifyGroundedAnswer>>,
+  evidence: RetrievalEvidence[]
+) {
+  const answer = check.verifiedAnswer.trim();
+  if (
+    check.supported !== true ||
+    check.answersQuestion !== true ||
+    check.unsupportedClaims.length ||
+    !answer ||
+    /I don['’]t have enough information in the knowledge base/i.test(answer)
+  )
+    return null;
+  const ids = new Set(
+    Array.from(answer.matchAll(/\[KB:([1-9]\d*)\]/g), (m) => Number(m[1]))
+  );
+  if (!ids.size || /\[\s*KB\b/i.test(answer.replace(/\[KB:[1-9]\d*\]/g, '')))
+    return null;
+  const normalize = (s: string) =>
+    s.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const supported = new Set<number>();
+  for (const { chunkId, quote } of check.support) {
+    const passage = evidence.find((x) => x.chunkId === chunkId);
+    const span = normalize(quote);
+    if (
+      !passage ||
+      !ids.has(chunkId) ||
+      span.length < Math.min(8, normalize(passage.content).length) ||
+      !span ||
+      !normalize(passage.content).includes(span)
+    )
+      return null;
+    supported.add(chunkId);
+  }
+  return supported.size === ids.size ? answer : null;
 }
 
 export async function answerKnowledgeQuestion(params: {
@@ -827,7 +893,9 @@ export async function answerKnowledgeQuestion(params: {
     model
   );
   const validIds = new Set(finalEvidence.map((item) => item.chunkId));
-  let answer = generated.answer;
+  const abstention =
+    "I don't have enough information in the knowledge base to provide a fully supported answer.";
+  let answer = abstention;
   let verificationMs = 0;
   let verificationSupported: boolean | null = null;
   let verificationRationale = '';
@@ -842,43 +910,17 @@ export async function answerKnowledgeQuestion(params: {
       model
     );
     verificationMs = verification.verificationMs;
-    verificationSupported = verification.supported;
     verificationRationale = verification.rationale;
     unsupportedClaims = verification.unsupportedClaims;
-
-    const verifiedAnswer = verification.verifiedAnswer.trim();
-    const verifiedCitationIds = Array.from(
-      new Set(
-        Array.from(verifiedAnswer.matchAll(/\[KB:(\d+)\]/g), (match) =>
-          Number(match[1])
-        )
-      )
-    );
-    const verifiedAbstention =
-      /^\s*(?:#{1,6}\s+)?I don't have enough information in the knowledge base/i.test(
-        verifiedAnswer
-      );
-    const mechanicallyValid =
-      verifiedAnswer.length > 0 &&
-      verifiedCitationIds.every((id) => validIds.has(id)) &&
-      (verifiedAbstention || verifiedCitationIds.length > 0);
-
-    if (verification.supported && mechanicallyValid) {
-      answer = verifiedAnswer;
-    } else {
-      // A verifier that explicitly rejects its own corrected answer is safer
-      // to surface as an abstention than as an unsupported fluent response.
-      answer =
-        "I don't have enough information in the knowledge base to provide a fully supported answer.";
-      if (!mechanicallyValid && verification.supported) {
-        verificationError =
-          'Verifier returned an answer with missing or invalid citations.';
-      }
-    }
+    const verified = validatedAnswer(verification, finalEvidence);
+    verificationSupported = verified !== null;
+    if (verified) answer = verified;
+    else if (verification.supported)
+      verificationError =
+        'The answer or its cited evidence could not be validated.';
   } catch (error) {
-    // Verification is an additional safety layer. If the call itself is
-    // unavailable, preserve the already-grounded generator output and expose
-    // the failure in the trace instead of making the endpoint unavailable.
+    // A model outage must not publish the unverified draft.
+    verificationSupported = false;
     verificationError =
       error instanceof Error
         ? error.message.slice(0, 1_000)
@@ -925,7 +967,7 @@ export async function answerKnowledgeQuestion(params: {
       agentRounds,
       stopReason,
       invalidCitations,
-      draftAnswer: generated.answer,
+      // A rejected draft must never be replayed as a verified answer.
       verificationSupported,
       verificationRationale,
       unsupportedClaims,

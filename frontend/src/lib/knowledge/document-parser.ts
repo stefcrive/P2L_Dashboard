@@ -7,6 +7,7 @@ import { extractImageKnowledge } from './openai';
 import { extractPdfVisualKnowledge } from './pdf-visuals';
 import {
   maskPersonalData,
+  maskPdfPersonalData,
   MERGED_CONVERSATION_PARSER_VERSION,
   parseMergedConversation,
 } from './parser';
@@ -124,7 +125,9 @@ function genericDocumentMessage(
 ): ParsedMessage {
   const normalizedContent = normalizeText(content);
   const cleanText = normalizeDocumentSearchText(
-    maskPersonalData(normalizedContent)
+    format === 'pdf_text' || format === 'pdf_docling'
+      ? maskPdfPersonalData(normalizedContent)
+      : maskPersonalData(normalizedContent)
   );
   const stableId = sha256(`${sourceName}\n${content}`);
   const lines = Math.max(1, content.split('\n').length);
@@ -306,8 +309,8 @@ export async function parseKnowledgeDocument(
         ) ?? []),
       ],
       parserVersion: visualKnowledge
-        ? `${visualKnowledge.parserVersion}_${STRUCTURED_DOCUMENT_PARSER_VERSION}`
-        : STRUCTURED_DOCUMENT_PARSER_VERSION,
+        ? `${visualKnowledge.parserVersion}_${STRUCTURED_DOCUMENT_PARSER_VERSION}_pdf2`
+        : `${STRUCTURED_DOCUMENT_PARSER_VERSION}_pdf2`,
       sourceFormat: 'pdf',
     };
   }
