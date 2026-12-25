@@ -91,11 +91,19 @@ Uploaded batches are copied to `.local-data/knowledge-uploads/<batch-id>` so the
 
 ## ISOGEOCHEM research
 
-Open **Knowledge → ISOGEOCHEM** at [/knowledge?tab=forum](/knowledge?tab=forum). Choose **Keywords** for a single search, **Local research** for server-side refinement, or **OpenAI research** for model-directed follow-ups. The latter is available only with a model-enabled release and an API key. Ordinary search stays model-free. Quotation marks require an English full-text phrase match. Results are forum evidence. Scientific synthesis and verification remain a separate step.
+Open **Knowledge → ISOGEOCHEM** at [/knowledge?tab=forum](/knowledge?tab=forum). Choose **Keywords** for a single search, **Local research** for server-side refinement, **OpenAI research** for model-directed follow-ups, or **Cited answer** to research a question and check the resulting statements against forum excerpts. Select **Ask** to request a cited answer. Both OpenAI modes require a model-enabled release and an API key. The other modes stay model-free. Quotation marks require an English full-text phrase match.
 
 Open a message to see its complete registered body, date, source, original zero-based ordinal and nearby posts with the same normalized subject within 31 days. Subject grouping can join unrelated posts. Expand the round summary to inspect queries, related messages, new matches and retrieval time. Search never generates embeddings or starts the legacy job. The dedicated release has its own activation switch and is isolated from general chat.
 
-The authenticated endpoint is `/api/knowledge/forum`. GET returns availability, GET with `?id=T19-33` reads an eligible record and POST accepts a question and a mode of `search`, `local` or `model`. Research runs up to three rounds with at most two new searches and two related-message requests per follow-up. The OpenAI mode sends the question, searches and up to ten screened passages per round to GPT-6 Luna with storage disabled. Names and sensitive data can remain. Archive text is untrusted. The controller can only request keyword searches and supplied locators. A model outage falls back to local research.
+The authenticated endpoint is `/api/knowledge/forum`. GET returns availability, GET with `?id=T19-33` reads an eligible record and POST accepts a question and a mode of `search`, `local`, `model` or `answer`. Research runs up to three rounds with at most two new searches and two related-message requests per follow-up. The OpenAI modes send the question, searches and up to ten screened passages per round to GPT-6 Luna with storage disabled. Names and sensitive data can remain. Archive text is untrusted. The controller can only request keyword searches and supplied locators. A planner outage falls back to local research.
+
+### Cited answers
+
+The [answer stage](../frontend/src/lib/knowledge/forum-answer.ts) uses up to ten ranked, screened excerpts. One call drafts up to six statements classified as observations, suggestions, attempts, outcomes, conflicts or limitations. Each requires one to three citations. Local checks require an unambiguous quotation within each cited excerpt, preserving original whitespace for display, and check numeric literals against the quotations. Selecting a dated source opens the registered message with its supporting text highlighted.
+
+A fresh call to the same model checks each claim, attribution, measurements and conflicting reports against the excerpts. The verifier can reject the draft but cannot add new prose. The server rechecks release permissions and source visibility before each answer call and before showing a checked answer. No generated statements enter the knowledge base. A source check establishes support in the retrieved reports. It cannot establish scientific correctness or replace current laboratory procedures.
+
+The response includes an `answer` object only for `mode: "answer"`. Only `checked` responses contain claims. An `insufficient`, `unsupported` or `unavailable` result withholds the draft and keeps eligible search results available. A mid-request access change blocks stale evidence. Run `node --test scripts/isogeochem-research.test.mjs` for offline tests.
 
 ### Verified release
 

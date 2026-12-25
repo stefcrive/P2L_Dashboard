@@ -1,4 +1,6 @@
 // Message-level search. No chunk, vector or embedding API is involved.
+import type { Answerer, ForumAnswer } from './forum-answer';
+
 type Reader = {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
 };
@@ -14,7 +16,7 @@ type Post = {
   raw_ordinal: number;
   source_path: string;
 };
-type Passage = Pick<Post, 'locator' | 'subject' | 'posted_at'> & {
+export type Passage = Pick<Post, 'locator' | 'subject' | 'posted_at'> & {
   excerpt: string;
   start: number;
   end: number;
@@ -241,7 +243,8 @@ export async function researchForum(
   db: Reader,
   question: string,
   iterative: boolean,
-  planner?: ResearchPlanner
+  planner?: ResearchPlanner,
+  answerer?: Answerer
 ) {
   const pool = new Map<
     string,
@@ -298,8 +301,8 @@ export async function researchForum(
       break;
     }
     const collect = (rows: Post[], terms: string[], weight: number) => {
-      for (let i=0; i<rows.length; i++) {
-        const post=rows[i];
+      for (let i = 0; i < rows.length; i++) {
+        const post = rows[i];
         const existing = pool.get(post.locator);
         if (existing) {
           existing.score += weight / (8 + i);
@@ -379,15 +382,37 @@ export async function researchForum(
     }
   }
   const selected = diverse().slice(0, 20);
+  let answer: ForumAnswer | undefined;
+  if (answerer) {
+    // Only server-selected passages can be used to answer. Never accept
+    // citations or excerpts from the caller, even on a follow-up request.
+    const evidence = selected.slice(0, 10);
+    const posts = evidence.map((x) => x.post);
+    answer = fallback
+      ? { status: 'unavailable' }
+      : await answerer(
+          question,
+          evidence.map((x) => x.passage),
+          () => recheck(db, posts, true)
+        );
+    if (answer.status === 'checked') await recheck(db, posts, true);
+  }
   await recheck(
     db,
     Array.from(pool.values()).map((x) => x.post)
   );
   return {
+    answer,
     hits: selected.map((x) => ({ ...x.passage, round: x.round })),
     trace,
     reason,
     fallback,
-    mode: planner ? 'model' : iterative ? 'local' : 'search',
+    mode: answerer
+      ? 'answer'
+      : planner
+        ? 'model'
+        : iterative
+          ? 'local'
+          : 'search',
   };
 }

@@ -4,6 +4,7 @@ import OpenAI from 'openai';
 
 import { getWorkspaceEnvironmentValue } from './config';
 import type { ResearchPlanner, ResearchStep } from './forum';
+import { createForumAnswerer } from './forum-answer';
 import { maskPersonalData } from './parser';
 import type { EnrichmentResult, ParsedMessage, RetrievalEvidence } from './types';
 
@@ -55,6 +56,24 @@ function screenForumText(text: string) {
     .replace(/^[>\s]*(?:from|sent|reply-to|address|to|cc|tel|fax|mobile|phone)\s*:.*$/gim, '[header]')
     .replace(/^(?:regards|best wishes|kind regards|sincerely)[,! ]*\r?\n[\s\S]*/im, '[signature]');
 }
+
+export const answerForumResearch = createForumAnswerer(
+  screenForumText,
+  async ({ name, instructions, input, schema, tokens }) => {
+    // A fresh call for each stage, without shared conversation state or tools.
+    const response = await getOpenAIClient().responses.create({
+      model: 'gpt-6-luna',
+      store: false,
+      reasoning: { effort: 'none' },
+      instructions,
+      input,
+      max_output_tokens: tokens,
+      text: { format: { type: 'json_schema', name, schema, strict: true } },
+    }, { timeout: 22_000, maxRetries: 0 });
+    if (response.status !== 'completed') throw Error('Incomplete forum response');
+    return JSON.parse(response.output_text);
+  }
+);
 
 export const planForumResearch: ResearchPlanner = async (question,queries,items) => {
   const list = { type:'array',items:{type:'string'} };

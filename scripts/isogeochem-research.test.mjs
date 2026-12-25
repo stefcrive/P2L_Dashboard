@@ -152,3 +152,233 @@ test('a mid-search restriction prevents returning stale evidence', async (t) => 
     /Archive changed/
   );
 });
+
+const answers = {};
+Function(
+  'exports',
+  ts.transpileModule(read('forum-answer'), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+    },
+  }).outputText
+)(answers);
+
+const sample = {
+  locator: 'T3-7',
+  subject: 'Drift',
+  posted_at: '2020-01-02',
+  start: 41,
+  excerpt:
+    'Contact abc@example.org\nSignal moved by\n  -1.25 V after adjustment. The unit was replaced.',
+};
+const claim = {
+  kind: 'observation',
+  text: 'The signal moved by -1.25 V after adjustment.',
+  citations: [
+    { locator: 'T3-7', quote: 'Signal moved by -1.25 V after adjustment.' },
+  ],
+};
+const ok = {
+  index: 0,
+  supported: true,
+  attributionCorrect: true,
+  measurementsCorrect: true,
+};
+const pass = { answersQuestion: true, addressesConflicts: true, checks: [ok] };
+const screen = (s) => s.replace(/abc@example\.org/g, '[email redacted]');
+async function answer(draft, check = pass, posts = [sample]) {
+  const sent = [];
+  let allowed = 0;
+  const run = answers.createForumAnswerer(screen, async (req) => {
+    assert.equal(allowed, sent.length + 1);
+    assert(!req.input.includes('abc@example.org'));
+    sent.push(req.name);
+    if (req.name === 'forum_answer') return draft;
+    if (check instanceof Error) throw check;
+    return check;
+  });
+  const result = await run(
+    'What happened? abc@example.org',
+    posts,
+    async () => {
+      allowed++;
+    }
+  );
+  return { result, sent };
+}
+test('cited answer checks separately and highlights the exact original span, including line breaks', async () => {
+  const { result, sent } = await answer(
+    { claims: [claim] },
+    { ...pass, extraText: 'unchecked prose' }
+  );
+  assert.deepEqual(sent, ['forum_answer', 'forum_audit']);
+  assert.equal(result.status, 'checked');
+  const c = result.claims[0].citations[0];
+  assert.equal(c.locator, sample.locator);
+  assert.equal(c.date, sample.posted_at);
+  assert.equal(c.quote, 'Signal moved by\n  -1.25 V after adjustment.');
+  assert.equal(sample.excerpt.slice(c.start - 41, c.end - 41), c.quote);
+  assert(!JSON.stringify(result).includes('unchecked prose'));
+});
+test('rejects invented sources, masked material, changed signs, unsupported values and ambiguous quotations before audit', async () => {
+  const citations = claim.citations[0];
+  for (const bad of [
+    { ...claim, citations: [] },
+    { ...claim, kind: 'verified_fact' },
+    { ...claim, text: 'The signal moved by 1.25 V.' },
+    { ...claim, text: 'The signal moved by -1.250 V.' },
+    { ...claim, text: 'Visit https://example.org' },
+    { ...claim, citations: [{ ...citations, locator: 'T7-3' }] },
+    {
+      ...claim,
+      citations: [
+        { ...citations, quote: 'Signal moved by -1.25 V after replacement.' },
+      ],
+    },
+    {
+      ...claim,
+      text: 'Contact',
+      citations: [{ ...citations, quote: 'Contact abc@example.org' }],
+    },
+    {
+      ...claim,
+      text: 'positive 1.25 V',
+      citations: [{ ...citations, quote: '1.25 V after adjustment.' }],
+    },
+  ]) {
+    const { result, sent } = await answer({ claims: [bad] });
+    assert.deepEqual(result, { status: 'unsupported' });
+    assert.deepEqual(sent, ['forum_answer']);
+  }
+  assert.deepEqual(
+    (
+      await answer({ claims: [claim] }, pass, [
+        { ...sample, excerpt: sample.excerpt.repeat(2) },
+      ])
+    ).result,
+    { status: 'unsupported' }
+  );
+});
+test('incomplete checks, overlooked conflicts, unproven outcomes and service failures never publish a draft', async () => {
+  for (const bad of [
+    { ...pass, answersQuestion: false },
+    { ...pass, addressesConflicts: false },
+    { ...pass, checks: [] },
+    { ...pass, checks: [{ ...ok, index: 1 }] },
+    { ...pass, checks: [{ ...ok, supported: false }] },
+    { ...pass, checks: [{ ...ok, attributionCorrect: false }] },
+    { ...pass, checks: [{ ...ok, measurementsCorrect: false }] },
+    null,
+  ]) {
+    assert.deepEqual((await answer({ claims: [claim] }, bad)).result, {
+      status: 'unsupported',
+    });
+  }
+  assert.deepEqual(
+    (await answer({ claims: [claim, claim] }, { ...pass, checks: [ok, ok] }))
+      .result,
+    { status: 'unsupported' }
+  );
+  assert.deepEqual(
+    (await answer({ claims: [claim] }, new Error('offline'))).result,
+    { status: 'unavailable' }
+  );
+  assert.deepEqual(await answer({ claims: [] }), {
+    sent: ['forum_answer'],
+    result: { status: 'insufficient' },
+  });
+  assert.deepEqual(await answer(null, pass, []), {
+    sent: [],
+    result: { status: 'insufficient' },
+  });
+});
+test('citation workflow preserves opposing reports with separate sources', async () => {
+  const competing = {
+    ...sample,
+    locator: 'T6-3',
+    excerpt: 'In our case we saw no change.',
+  };
+  const conflict = {
+    kind: 'conflict',
+    text: 'One signal moved by -1.25 V while another remained unchanged.',
+    citations: [
+      ...claim.citations,
+      { locator: 'T6-3', quote: competing.excerpt },
+    ],
+  };
+  const { result } = await answer({ claims: [conflict] }, pass, [
+    sample,
+    competing,
+  ]);
+  assert.equal(result.status, 'checked');
+  assert.deepEqual(
+    result.claims[0].citations.map((c) => c.locator),
+    ['T3-7', 'T6-3']
+  );
+});
+test('rechecks eligibility before sending evidence and after the last model call, preserving ordinary retrieval', async (t) => {
+  const db = await fixture(t);
+  const plan = async () => ({
+    sufficient: true,
+    relevant: ['T1-4'],
+    threads: [],
+    queries: [],
+  });
+  const draft = {
+    claims: [
+      {
+        kind: 'observation',
+        text: 'A switchboard reset was reported.',
+        citations: [{ locator: 'T1-4', quote: 'Switchboard reset.' }],
+      },
+    ],
+  };
+  const make = (hook) =>
+    answers.createForumAnswerer(screen, async (r) => {
+      await hook(r.name);
+      return r.name === 'forum_answer' ? draft : pass;
+    });
+  const request = (fn) =>
+    api.researchForum(db, 'switchboard', true, plan, make(fn));
+  assert.equal((await request(() => {})).answer.status, 'checked');
+  assert.equal(
+    (await api.researchForum(db, 'switchboard', true, plan)).answer,
+    undefined
+  );
+  assert.equal(
+    (await api.researchForum(db, 'switchboard', false)).answer,
+    undefined
+  );
+  const unavailable = await api.researchForum(
+    db,
+    'switchboard',
+    true,
+    async () => {
+      throw Error('planner down');
+    },
+    make(() => assert.fail())
+  );
+  assert.equal(unavailable.answer.status, 'unavailable');
+  assert(unavailable.hits.length);
+  for (const stage of ['forum_answer', 'forum_audit']) {
+    const sent = [];
+    await assert.rejects(
+      request(async (name) => {
+        sent.push(name);
+        if (name === stage)
+          await db.exec("UPDATE kb.review_items SET status='quarantined'");
+      }),
+      /Archive changed/
+    );
+    assert.equal(sent.length, stage === 'forum_answer' ? 1 : 2);
+    await db.exec("UPDATE kb.review_items SET status='kept'");
+  }
+  await assert.rejects(
+    request(async (name) => {
+      if (name === 'forum_answer')
+        await db.exec('UPDATE kb.forum_releases SET allow_model=false');
+    }),
+    /Archive changed/
+  );
+});

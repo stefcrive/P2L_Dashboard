@@ -5,11 +5,15 @@ import {
   researchForum,
   keywords,
 } from '@/lib/knowledge/forum';
-import { hasOpenAIKey, planForumResearch } from '@/lib/knowledge/openai';
+import {
+  answerForumResearch,
+  hasOpenAIKey,
+  planForumResearch,
+} from '@/lib/knowledge/openai';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 150;
 
 function reply(body: unknown, status = 200) {
   return Response.json(body, {
@@ -48,7 +52,7 @@ export async function POST(request: Request) {
       typeof data?.question === 'string' ? data.question.trim() : '';
     const mode = data?.mode;
     if (
-      !['search', 'local', 'model'].includes(mode) ||
+      !['search', 'local', 'model', 'answer'].includes(mode) ||
       question.length < 2 ||
       question.length > 600 ||
       !keywords(question).length
@@ -58,10 +62,8 @@ export async function POST(request: Request) {
         400
       );
     const db = await getKnowledgeDatabase();
-    if (
-      mode === 'model' &&
-      (!hasOpenAIKey() || !(await forumStatus(db)).allow_model)
-    )
+    const usesModel = mode === 'model' || mode === 'answer';
+    if (usesModel && (!hasOpenAIKey() || !(await forumStatus(db)).allow_model))
       return reply(
         {
           error:
@@ -74,7 +76,8 @@ export async function POST(request: Request) {
         db,
         question,
         mode !== 'search',
-        mode === 'model' ? planForumResearch : undefined
+        usesModel ? planForumResearch : undefined,
+        mode === 'answer' ? answerForumResearch : undefined
       )
     );
   } catch {

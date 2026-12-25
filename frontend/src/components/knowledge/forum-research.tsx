@@ -16,6 +16,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { researchForum, openForumPost } from '@/lib/knowledge/forum';
+import type { ForumAnswer, ForumCitation } from '@/lib/knowledge/forum-answer';
 
 type Result = Awaited<ReturnType<typeof researchForum>>;
 type Message = NonNullable<Awaited<ReturnType<typeof openForumPost>>>;
@@ -30,6 +31,75 @@ async function load<T>(url: string, options?: RequestInit): Promise<T> {
 function date(s: string | null) {
   return s?.slice(0, 10) || '—';
 }
+
+function CitedAnswer({
+  answer,
+  onSource,
+}: {
+  answer: ForumAnswer;
+  onSource: (citation: ForumCitation) => void;
+}) {
+  if (answer.status !== 'checked') {
+    const messages = {
+      insufficient: 'The retrieved messages do not establish an answer.',
+      unsupported: 'The answer failed a source check and was withheld.',
+      unavailable: 'The answer could not be generated and checked. Try again.',
+    };
+    return (
+      <div role="status" className="text-xs font-medium text-muted-foreground">
+        {messages[answer.status]}
+      </div>
+    );
+  }
+  return (
+    <section aria-label="Cited answer" className="space-y-1.5 border-b pb-2">
+      <div className="flex items-center gap-1">
+        <h3 className="text-sm font-semibold">Cited answer</h3>
+        <InlineHelp label="About source checks">
+          A second AI pass checked the statements against the retrieved
+          excerpts. Each link opens the quoted text. These historical reports
+          may be incomplete or incorrect. Confirm procedures with current
+          laboratory guidance.
+        </InlineHelp>
+        <StatusPill tone="success">Sources checked</StatusPill>
+      </div>
+      {answer.claims.map((claim, i) => (
+        <div key={i} className="break-words text-sm leading-6">
+          <StatusPill
+            tone={
+              claim.kind === 'conflict' || claim.kind === 'limitation'
+                ? 'warning'
+                : 'neutral'
+            }
+            className="mr-2 capitalize"
+          >
+            {claim.kind}
+          </StatusPill>
+          {claim.text}
+          {claim.citations.map((c) => (
+            <button
+              key={c.locator + '-' + c.start}
+              type="button"
+              title={c.quote}
+              onClick={() => onSource(c)}
+              aria-label={
+                'Open supporting quote in ' +
+                c.locator +
+                ' from ' +
+                date(c.date)
+              }
+              className="ml-2 inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-medium text-primary underline underline-offset-2 hover:no-underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BookOpenText className="h-3 w-3" />
+              {c.locator} · {date(c.date)}
+            </button>
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function ForumResearch() {
   const [status, setStatus] = useState<{ total: number; model: boolean }>();
   const [error, setError] = useState('');
@@ -38,6 +108,7 @@ export function ForumResearch() {
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string>();
+  const [citation, setCitation] = useState<ForumCitation>();
   const [post, setPost] = useState<Message>();
   const [detailError, setDetailError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -68,7 +139,8 @@ export function ForumResearch() {
       });
     return () => controller.abort();
   }, [selected]);
-  function open(id?: string) {
+  function open(id?: string, source?: ForumCitation) {
+    setCitation(source);
     setPost(undefined);
     setDetailError('');
     setSelected(id);
@@ -97,7 +169,14 @@ export function ForumResearch() {
       setBusy(false);
     }
   }
-  const hit = result?.hits.find((h) => h.locator === post?.locator);
+  const hit = citation
+    ? { ...citation, excerpt: citation.quote }
+    : result?.hits.find((h) => h.locator === post?.locator);
+  const sourceMatches =
+    hit &&
+    post &&
+    post.locator === hit.locator &&
+    post.body.slice(hit.start, hit.end) === hit.excerpt;
   return (
     <SectionPanel
       title="ISOGEOCHEM research"
@@ -132,7 +211,10 @@ export function ForumResearch() {
           className="min-w-52 flex-1"
           aria-label="Search ISOGEOCHEM"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setResult(undefined);
+          }}
           maxLength={600}
           minLength={2}
           required
@@ -142,19 +224,24 @@ export function ForumResearch() {
         <select
           aria-label="Search mode"
           value={mode}
-          onChange={(e) => setMode(e.target.value)}
+          onChange={(e) => {
+            setMode(e.target.value);
+            setResult(undefined);
+          }}
           disabled={busy}
           className="h-control rounded-md border bg-card px-2 text-xs font-medium"
         >
           <option value="search">Keywords</option>
           <option value="local">Local research</option>
           {status?.model && <option value="model">OpenAI research</option>}
+          {status?.model && <option value="answer">Cited answer</option>}
         </select>
         <InlineHelp label="About search modes">
           Keywords runs one search. Local research uses terminology from matches
-          and opens related messages. OpenAI research sends your question and
-          limited screened excerpts to OpenAI for up to three rounds. Personal
-          details may remain. Results are forum reports pending verification.
+          and opens related messages. OpenAI research and Cited answer send your
+          question and limited screened excerpts to OpenAI for up to three
+          research rounds. Cited answer adds a synthesis and a separate source
+          check. Personal details may remain.
         </InlineHelp>
         <Button
           type="submit"
@@ -166,7 +253,13 @@ export function ForumResearch() {
           ) : (
             <Search className="mr-1 h-3.5 w-3.5" />
           )}
-          {mode === 'search' ? 'Search' : 'Research'}
+          {mode === 'answer'
+            ? busy
+              ? 'Checking sources…'
+              : 'Ask'
+            : mode === 'search'
+              ? 'Search'
+              : 'Research'}
         </Button>
       </form>
       {error && (
@@ -181,6 +274,12 @@ export function ForumResearch() {
       )}
       {result && (
         <>
+          {result.answer && (
+            <CitedAnswer
+              answer={result.answer}
+              onSource={(c) => open(c.locator, c)}
+            />
+          )}
           <details className="text-xs">
             <summary className="cursor-pointer py-1 font-medium">
               {result.hits.length} results · {result.trace.length}{' '}
@@ -306,9 +405,13 @@ export function ForumResearch() {
                   {date(post.posted_at)} · {post.source_path.split('/').pop()} ·
                   Original #{post.raw_ordinal}
                 </div>
+                {citation && !sourceMatches && (
+                  <div role="alert" className="mb-2 text-xs text-destructive">
+                    The cited text has changed. Run the research again.
+                  </div>
+                )}
                 <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">
-                  {hit &&
-                  post.body.slice(hit.start, hit.end) === hit.excerpt ? (
+                  {hit && sourceMatches ? (
                     <>
                       {post.body.slice(0, hit.start)}
                       <mark
