@@ -89,6 +89,29 @@ Before any future version change, compare original file hash, raw ordinal and or
 
 Uploaded batches are copied to `.local-data/knowledge-uploads/<batch-id>` so their source links remain stable after the browser upload has finished.
 
+## ISOGEOCHEM research
+
+Open **Knowledge → ISOGEOCHEM** at [/knowledge?tab=forum](/knowledge?tab=forum). Choose **Keywords** for a single search, **Local research** for server-side refinement, or **OpenAI research** for model-directed follow-ups. The latter is available only with a model-enabled release and an API key. Ordinary search stays model-free. Quotation marks require an English full-text phrase match. Results are forum evidence. Scientific synthesis and verification remain a separate step.
+
+Open a message to see its complete registered body, date, source, original zero-based ordinal and nearby posts with the same normalized subject within 31 days. Subject grouping can join unrelated posts. Expand the round summary to inspect queries, related messages, new matches and retrieval time. Search never generates embeddings or starts the legacy job. The dedicated release has its own activation switch and is isolated from general chat.
+
+The authenticated endpoint is `/api/knowledge/forum`. GET returns availability, GET with `?id=T19-33` reads an eligible record and POST accepts a question and a mode of `search`, `local` or `model`. Research runs up to three rounds with at most two new searches and two related-message requests per follow-up. The OpenAI mode sends the question, searches and up to ten screened passages per round to GPT-6 Luna with storage disabled. Names and sensitive data can remain. Archive text is untrusted. The controller can only request keyword searches and supplied locators. A model outage falls back to local research.
+
+### Verified release
+
+[The installer](../scripts/isogeochem-research.mjs) reads the approved local preparation, verifies the pinned manifest, registered file hashes, message fingerprints and ordered selection, then checks current eligibility before enabling the release in one transaction. Table and view definitions are in [schema v9](../frontend/src/lib/knowledge/schema.ts). It does not change previous approvals, engine activation or job status. A new hold takes effect on subsequent reads. The selection stays frozen when a hold is lifted on a previously excluded record. New content needs a separately verified release. Applying the same release again leaves its activation and model permission unchanged.
+
+Use `node scripts/isogeochem-research.mjs --test <verified-cloud-folder>` for the isolated rehearsal, `--apply keyword` or `--apply model` for an authorized first installation, and `--check` for hosted counts and model permission. To suspend a release, set its `kb.forum_releases.enabled` to false. To disable model calls only, set `allow_model` to false. Leave the legacy ingestion job paused.
+
+### Original message audit
+
+The full original archive stays local. [The offline search utility](../scripts/isogeochem-originals.py) needs Python 3.11 or later with SQLite FTS5, the verified originals ZIP and the local characterization catalog. This operator tool includes held material for private inspection. It does not publish results, contact models or grant permission. Original subjects and replies can contain personal details. Run from the repository root.
+
+```powershell
+.local-data/docling-venv/Scripts/python.exe scripts/isogeochem-originals.py "ConFlo reference" --interactive
+.local-data/docling-venv/Scripts/python.exe scripts/isogeochem-originals.py --open T19-33
+```
+
 ## Retrieval and answers
 
 Hybrid retrieval fuses BM25 and pgvector cosine ranks with equal weight. Each branch contributes up to 120 candidates for a 40-result search. The lexical index stores per-chunk term counts in `kb.bm25_documents`. A trigger maintains them when a chunk changes and the foreign key removes them with the chunk. The scorer calculates corpus statistics from the visible passages in the selected engines. It includes subjects and PDF heading context. It does not copy text between conversations.

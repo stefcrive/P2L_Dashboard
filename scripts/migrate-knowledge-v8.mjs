@@ -23,7 +23,7 @@ const start = schema.indexOf('-- Knowledge retrieval and recovery v8.');
 assert(
   start > 0 && schema.trimEnd().endsWith('ON CONFLICT (version) DO NOTHING;')
 );
-const sql = schema.slice(start);
+const sql = schema.slice(start).split('-- ISOGEOCHEM research v9.')[0];
 assert(['--test', '--apply', '--check'].includes(mode));
 let proofFile, proof;
 if (test || apply) {

@@ -45,6 +45,7 @@ import {
 import { MarkdownResponse } from '@/components/chat/markdown-response';
 import { KnowledgeReviewQueue } from '@/components/knowledge/knowledge-review-queue';
 import { KnowledgeEngineChat } from '@/components/knowledge/knowledge-engine-chat';
+import { ForumResearch } from '@/components/knowledge/forum-research';
 import { KnowledgeEnginesManager } from '@/components/knowledge/knowledge-engines-manager';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -58,7 +59,7 @@ import {
 } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 
-type Tab = 'chat' | 'ask' | 'processing' | 'review' | 'engines' | 'library';
+type Tab = 'chat' | 'forum' | 'ask' | 'processing' | 'review' | 'engines' | 'library';
 type IngestionMode = 'parse_only' | 'indexed' | 'enriched';
 
 interface Job {
@@ -689,6 +690,7 @@ export function KnowledgeBaseDashboard({
         <ViewSwitcher label="Knowledge views" value={tab} onChange={setTab}
           options={[
             ['chat', 'Assistant', BrainCircuit],
+            ['forum', 'ISOGEOCHEM', FileSearch],
             ['processing', 'Processing', Activity],
             ['review', 'Review queue', ClipboardCheck],
             ['engines', 'Engines & sources', Database],
@@ -704,6 +706,7 @@ export function KnowledgeBaseDashboard({
         </div>
       ) : null}
 
+      {tab === 'forum' ? <ForumResearch /> : null}
       {tab === 'chat' ? (
         <KnowledgeEngineChat
           labScope={labMode} onLabScopeChange={setLabMode}

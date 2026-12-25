@@ -1,4 +1,4 @@
-export const KNOWLEDGE_SCHEMA_VERSION = 8;
+export const KNOWLEDGE_SCHEMA_VERSION = 9;
 
 export const KNOWLEDGE_SCHEMA_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -495,5 +495,64 @@ CREATE INDEX IF NOT EXISTS kb_bm25_lexemes ON kb.bm25_documents USING gin(freque
 
 INSERT INTO kb.schema_migrations (version,description)
 VALUES (8,'Visibility-scoped BM25, durable embedding batches and versioned worker claims')
+ON CONFLICT (version) DO NOTHING;
+
+-- ISOGEOCHEM research v9. Independent of embedding jobs and general chat.
+CREATE TABLE IF NOT EXISTS kb.forum_releases (
+  digest text PRIMARY KEY CHECK (length(digest)=64),
+  cleanup_version text NOT NULL,
+  enabled boolean NOT NULL DEFAULT false,
+  allow_model boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS forum_one_release ON kb.forum_releases(enabled) WHERE enabled;
+CREATE TABLE IF NOT EXISTS kb.forum_posts (
+  release text NOT NULL REFERENCES kb.forum_releases(digest),
+  locator text NOT NULL CHECK (locator ~ '^T[0-9]+-[0-9]+$'),
+  source_path text NOT NULL,
+  source_sha text NOT NULL CHECK(length(source_sha)=64),
+  source_ordinal integer NOT NULL CHECK(source_ordinal>=0),
+  raw_ordinal integer NOT NULL CHECK(raw_ordinal>=0),
+  fingerprint text NOT NULL CHECK(length(fingerprint)=64),
+  stable_id text NOT NULL,
+  review_id bigint,
+  thread_key text NOT NULL,
+  posted_at timestamptz,
+  subject text NOT NULL,
+  body text NOT NULL CHECK(length(body)>0),
+  terms tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('english',regexp_replace(subject,'[δ∆]',' d','g')),'A') ||
+    to_tsvector('english',regexp_replace(body,'[δ∆]',' d','g'))
+  ) STORED,
+  PRIMARY KEY (release,locator),
+  UNIQUE (release,source_path,source_ordinal)
+);
+CREATE INDEX IF NOT EXISTS forum_search ON kb.forum_posts USING gin(terms);
+CREATE INDEX IF NOT EXISTS forum_discussion ON kb.forum_posts(thread_key,posted_at);
+
+-- Eligibility is evaluated on every search, message read, thread and final recheck.
+-- A frozen selection can only narrow the set allowed by today's decisions.
+CREATE OR REPLACE VIEW kb.eligible_forum_posts AS
+SELECT p.* FROM kb.forum_posts p
+JOIN kb.forum_releases d ON d.digest=p.release
+JOIN kb.cleanup_files f ON f.source_path=p.source_path AND f.active
+  AND f.cleanup_version=d.cleanup_version AND f.clean_sha256=p.source_sha
+LEFT JOIN kb.cleanup_bindings b ON b.source_path=p.source_path
+  AND b.cleanup_version=f.cleanup_version AND b.source_ordinal=p.source_ordinal
+LEFT JOIN kb.review_items a ON a.id=b.review_id
+WHERE p.source_ordinal<f.retained AND
+  ((p.review_id IS NULL AND b.source_ordinal IS NULL) OR (
+    b.review_id=p.review_id AND NOT b.requires_review AND b.raw_ordinal=p.raw_ordinal
+    AND b.fingerprint=p.fingerprint AND b.stable_id=p.stable_id
+    AND a.status='kept' AND a.source_path=p.source_path AND a.source_ordinal=p.source_ordinal
+    AND a.content_fingerprint=p.fingerprint AND a.stable_id=p.stable_id))
+  AND NOT EXISTS (SELECT 1 FROM kb.review_items r
+    WHERE r.source_path=p.source_path AND r.source_ordinal=p.source_ordinal
+      AND (r.status<>'kept' OR r.content_fingerprint<>p.fingerprint));
+CREATE OR REPLACE VIEW kb.visible_forum_posts AS
+SELECT p.* FROM kb.eligible_forum_posts p
+JOIN kb.forum_releases d ON d.digest=p.release AND d.enabled;
+INSERT INTO kb.schema_migrations (version,description)
+VALUES (9,'ISOGEOCHEM research releases, searchable messages and review policy')
 ON CONFLICT (version) DO NOTHING;
 `;

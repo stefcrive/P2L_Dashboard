@@ -8,7 +8,7 @@ export default async function KnowledgePage({
   const searchParams = await searchParamsPromise;
   const requested = searchParams?.tab;
   const initialTab = (
-    ['chat', 'ask', 'processing', 'review', 'engines', 'library'] as const
+    ['chat', 'forum', 'ask', 'processing', 'review', 'engines', 'library'] as const
   ).find((tab) => tab === requested);
   return (
     <KnowledgeBaseDashboard
