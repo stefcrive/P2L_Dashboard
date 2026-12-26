@@ -91,6 +91,33 @@ test('search, message and thread all honor current decisions and source identity
   );
   assert.equal(await api.openForumPost(db, 'T1-0'), null);
 });
+test('ranks a version phrase above scattered terms without relaxing quoted filters', async (t) => {
+  const db = await fixture(t);
+  await db.exec(`
+    UPDATE kb.forum_posts SET body='Windows software, 7 errors installing Isodat.' WHERE locator='T1-0';
+    UPDATE kb.forum_posts SET body='Isodat installed on Windows 7 with SP 0.64.' WHERE locator='T1-1';`);
+  const hits = await api.findPosts(db, 'Windows 7 "Isodat"');
+  assert.deepEqual(
+    hits.map((p) => p.locator),
+    ['T1-1', 'T1-0']
+  );
+  const pack = await api.findPosts(db, 'service pack');
+  assert.deepEqual(
+    pack.map((p) => p.locator),
+    ['T1-1']
+  );
+  await db.exec(
+    "UPDATE kb.forum_posts SET subject='GasBench/Delta V' WHERE locator='T1-4'"
+  );
+  assert.equal(
+    (await api.findPosts(db, 'GasBench Delta V'))[0].locator,
+    'T1-4'
+  );
+  assert.equal(
+    (await api.findPosts(db, 'GasBench Delta V "missing column"')).length,
+    0
+  );
+});
 test('bounded research follows only returned locators, suppresses repeats, and never embeds', async (t) => {
   const db = await fixture(t);
   let calls = 0;
@@ -142,6 +169,34 @@ test('bounded research follows only returned locators, suppresses repeats, and n
   );
   assert(!attempted);
 });
+test('explicit research follows a delayed solution while the message view stays local in time', async (t) => {
+  const db = await fixture(t);
+  await db.exec(`
+    UPDATE kb.forum_posts SET subject='Intermittent drift on collector' WHERE thread_key='A';
+    UPDATE kb.forum_posts SET posted_at='2020-02-24' WHERE locator='T1-4';
+    UPDATE kb.forum_posts SET posted_at='2020-05-01' WHERE locator='T1-2';
+  `);
+  const opened = await api.openForumPost(db, 'T1-0');
+  assert.deepEqual(
+    opened.thread.map((p) => p.locator),
+    ['T1-1']
+  );
+  const run = () =>
+    api.researchForum(db, 'oscillation', true, async (q, queries, passages) => {
+      const found = passages.some((x) => x.locator === 'T1-4');
+      return {
+        queries: [],
+        threads: ['T1-0'],
+        relevant: found ? ['T1-4'] : [],
+        sufficient: found,
+      };
+    });
+  const r = await run();
+  assert.equal(r.hits[0].locator, 'T1-4');
+  assert(!r.hits.some((x) => x.locator === 'T1-2'));
+  await db.exec("UPDATE kb.review_items SET status='pending'");
+  assert(!(await run()).hits.some((x) => x.locator === 'T1-4'));
+});
 test('a mid-search restriction prevents returning stale evidence', async (t) => {
   const db = await fixture(t);
   await assert.rejects(
@@ -185,7 +240,12 @@ const ok = {
   attributionCorrect: true,
   measurementsCorrect: true,
 };
-const pass = { answersQuestion: true, addressesConflicts: true, checks: [ok] };
+const pass = {
+  answersQuestion: true,
+  matchesRequestedContext: true,
+  addressesConflicts: true,
+  checks: [ok],
+};
 const screen = (s) => s.replace(/abc@example\.org/g, '[email redacted]');
 async function answer(draft, check = pass, posts = [sample]) {
   const sent = [];
@@ -263,6 +323,8 @@ test('rejects invented sources, masked material, changed signs, unsupported valu
 test('incomplete checks, overlooked conflicts, unproven outcomes and service failures never publish a draft', async () => {
   for (const bad of [
     { ...pass, answersQuestion: false },
+    { ...pass, matchesRequestedContext: false },
+    { ...pass, matchesRequestedContext: undefined },
     { ...pass, addressesConflicts: false },
     { ...pass, checks: [] },
     { ...pass, checks: [{ ...ok, index: 1 }] },
@@ -381,4 +443,153 @@ test('rechecks eligibility before sending evidence and after the last model call
     }),
     /Archive changed/
   );
+});
+
+const longPost = (body) => ({
+  ...sample,
+  body,
+  thread_key: 'test',
+  fingerprint: s,
+  release: d,
+});
+test('long excerpts find late evidence beyond repeated terms and preserve exact UTF-16 offsets', () => {
+  const body =
+    '🔬 İ ' +
+    'valve valve valve heater\n'.repeat(100) +
+    'At the last valve the heater showed δ13C drift of −1.25‰.\n';
+  const p = api.excerpt(
+    longPost(body),
+    api.keywords('valve heater δ13C drift')
+  );
+  assert(p.start > 850);
+  assert.equal(p.excerpt, body.slice(p.start, p.end));
+  assert(p.excerpt.includes('δ13C drift of −1.25‰'));
+  assert.equal(p.end, body.length);
+  assert(p.excerpt.length <= 850);
+});
+
+test('a reply outranks a quoted question, but a specific detail in the quote remains searchable', () => {
+  const body =
+    'Check the pinch valve. A damaged seat might explain acid leakage.\n' +
+    'On Friday, a user wrote:\n' +
+    'How does a pinch valve on the acid line work?\n'.repeat(45) +
+    'The tubing hardness specification is 40 units for the spare piston.';
+  const read = (q) => api.excerpt(longPost(body), api.keywords(q), q);
+  assert(
+    read(
+      'Which pinch valve part might explain acid leakage on the line?'
+    ).excerpt.includes('damaged seat')
+  );
+  assert(
+    read(
+      'What tubing hardness specification for the spare piston?'
+    ).excerpt.includes('40 units')
+  );
+});
+
+test('the planner and answerer see distinct symptom and outcome sections within the ten-excerpt budget', async () => {
+  const symptom =
+    'The rotary pump started gurgling after the turbo was repaired.';
+  const outcome = 'The turbo finally worked with a new seal.';
+  const body = symptom + '\n' + 'More discussion.\n'.repeat(160) + outcome;
+  const posts = Array.from({ length: 12 }, (_, i) => ({
+    ...longPost(i ? 'Unrelated short report ' + i : body),
+    thread_key: 'key' + i,
+    locator: 'T3-' + i,
+  }));
+  const db = { query: async () => ({ rows: posts }) };
+  function verify(passages) {
+    assert.equal(passages.length, 10);
+    const same = passages.filter((p) => p.locator === 'T3-0');
+    assert.equal(same.length, 2);
+    assert(same[0].excerpt.includes(outcome));
+    assert(same[1].excerpt.includes(symptom));
+    assert(same[1].end <= same[0].start);
+    for (const p of same) assert.equal(p.excerpt, body.slice(p.start, p.end));
+  }
+  const result = await api.researchForum(
+    db,
+    'What finally worked for the gurgling rotary pump after turbo repair?',
+    true,
+    async (q, queries, passages) => {
+      verify(passages);
+      return { relevant: ['T3-0'], threads: [], queries: [], sufficient: true };
+    },
+    async (q, passages, check) => {
+      await check();
+      verify(passages);
+      return { status: 'insufficient' };
+    }
+  );
+  assert(!result.fallback);
+  assert.equal(result.hits.filter((p) => p.locator === 'T3-0').length, 1);
+});
+
+test('a follow-up query can reveal a different section of the same message without adding rows', async () => {
+  const body =
+    'Question about drift. ' +
+    'Some context. '.repeat(180) +
+    'A calibration resistor needed replacement.';
+  const db = { query: async () => ({ rows: [longPost(body)] }) };
+  let rounds = 0;
+  const r = await api.researchForum(
+    db,
+    'drift',
+    true,
+    async (q, queries, passages) => {
+      rounds++;
+      if (rounds === 1) {
+        assert(!passages[0].excerpt.includes('resistor'));
+        return {
+          relevant: [],
+          threads: [],
+          queries: ['calibration resistor'],
+          sufficient: false,
+        };
+      }
+      assert(passages[0].excerpt.includes('resistor'));
+      return {
+        relevant: [sample.locator],
+        threads: [],
+        queries: [],
+        sufficient: true,
+      };
+    }
+  );
+  assert.equal(rounds, 2);
+  assert.equal(r.trace[1].added, 0);
+  assert.equal(r.reason, 'Evidence located');
+  assert(r.hits[0].excerpt.includes('replacement'));
+});
+
+test('citations resolve to the right section and reject duplicate or stitched quotes across sections', async () => {
+  const common = 'Recurring alarm.';
+  const first = { ...sample, start: 0, excerpt: common + ' Fault observed.' };
+  const second = {
+    ...sample,
+    start: 1800,
+    excerpt: common + '\nSignal moved by\n  -1.25 V after adjustment.',
+  };
+  const run = (quote) =>
+    answer(
+      {
+        claims: [
+          {
+            ...claim,
+            text: 'Instrument observation.',
+            citations: [{ locator: sample.locator, quote }],
+          },
+        ],
+      },
+      pass,
+      [first, second]
+    );
+  const { result } = await run('Signal moved by -1.25 V after adjustment.');
+  assert.equal(result.status, 'checked');
+  const c = result.claims[0].citations[0];
+  assert.equal(c.start, second.start + common.length + 1);
+  assert.equal(c.quote, second.excerpt.slice(c.start - second.start));
+  for (const text of [common, 'Fault observed. Recurring alarm.']) {
+    assert.equal((await run(text)).result.status, 'unsupported');
+  }
 });

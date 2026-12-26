@@ -97,11 +97,19 @@ Open a message to see its complete registered body, date, source, original zero-
 
 The authenticated endpoint is `/api/knowledge/forum`. GET returns availability, GET with `?id=T19-33` reads an eligible record and POST accepts a question and a mode of `search`, `local`, `model` or `answer`. Research runs up to three rounds with at most two new searches and two related-message requests per follow-up. The OpenAI modes send the question, searches and up to ten screened passages per round to GPT-6 Luna with storage disabled. Names and sensitive data can remain. Archive text is untrusted. The controller can only request keyword searches and supplied locators. A planner outage falls back to local research.
 
+### Long messages and follow-ups
+
+The [passage selector](../frontend/src/lib/knowledge/forum.ts) scores overlapping windows across the full registered message. It favors distinct technical terms with surrounding context, discounts quoted replies and gives extra weight to reported resolutions when the question asks what worked. It keeps the original text and offsets for highlighting. A refined query can change which section is read even when no new messages are found.
+
+Each model step still receives at most ten excerpts of at most 850 characters each. Up to two of those slots can supply a second, non-overlapping section from a leading message, for example an initial symptom and a later outcome. Each message occupies one search row. Repeated locators identify separate sections of one source. A citation must match exactly one location across all supplied sections of that source.
+
+Search favors adjacent model and version terms and recognizes service pack abbreviations and slash-joined instrument names. When the planner explicitly follows a discussion with at least three subject keywords, it can read up to four nearby replies within 90 days, subject to the same eligibility checks. The ordinary message view and local exploration retain the 31-day window. Treat same-subject matches as candidates. They can include unrelated reports.
+
 ### Cited answers
 
 The [answer stage](../frontend/src/lib/knowledge/forum-answer.ts) uses up to ten ranked, screened excerpts. One call drafts up to six statements classified as observations, suggestions, attempts, outcomes, conflicts or limitations. Each requires one to three citations. Local checks require an unambiguous quotation within each cited excerpt, preserving original whitespace for display, and check numeric literals against the quotations. Selecting a dated source opens the registered message with its supporting text highlighted.
 
-A fresh call to the same model checks each claim, attribution, measurements and conflicting reports against the excerpts. The verifier can reject the draft but cannot add new prose. The server rechecks release permissions and source visibility before each answer call and before showing a checked answer. No generated statements enter the knowledge base. A source check establishes support in the retrieved reports. It cannot establish scientific correctness or replace current laboratory procedures.
+A fresh call to the same model checks each claim, attribution, measurements and conflicting reports against the excerpts. It must also confirm that the cited reports match the requested equipment combination and version where applicable. The verifier can reject the draft but cannot add new prose. The server rechecks release permissions and source visibility before each answer call and before showing a checked answer. No generated statements enter the knowledge base. A source check establishes support in the retrieved reports. It cannot establish scientific correctness or replace current laboratory procedures.
 
 The response includes an `answer` object only for `mode: "answer"`. Only `checked` responses contain claims. An `insufficient`, `unsupported` or `unavailable` result withholds the draft and keeps eligible search results available. A mid-request access change blocks stale evidence. Run `node --test scripts/isogeochem-research.test.mjs` for offline tests.
 
